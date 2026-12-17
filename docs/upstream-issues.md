@@ -1,6 +1,6 @@
 # Upstream Issues and Feature Requests
 
-Running list of bugs, gaps, quirks and feature requests in the packages this crate depends on or ports: `fitsrs`, `starlink-ast`, `json5`, and the Python `tadpl` and `lsst.images`.
+Running list of bugs, gaps, quirks and feature requests in the packages this crate depends on or ports, and in those that write the files it reads: `fitsrs`, `starlink-ast`, `json5`, the Python `tadpl` and `lsst.images`, and `astropy`.
 Each entry is a candidate for an upstream conversation.
 Where the crate has to accommodate a behavior, its code comment describes the behavior itself, not this file.
 
@@ -25,11 +25,13 @@ Revisions checked, as of 2026-12-17:
 
 | Package | Revision |
 | --- | --- |
-| `fitsrs` | master `07481d8`; the crate pins branch `issue-49-pr53`, `bc9616c`, in a local clone |
+| `fitsrs` | master `07481d8`; the crate pins `timj/fitsrs` `f6f09e4`, the branch of [cds-astro/fitsrs PR #57](https://github.com/cds-astro/fitsrs/pull/57) |
 | `starlink-ast` (the Rust port) | `190f103`; the C library it ports is `reference/starlink-ast` in that checkout, and C behavior below was checked with `pyast` 9.6.0 (`starlink.Ast.version()` 9006000) |
 | `json5` | 1.3.8 (`Cargo.lock`) |
 | `tadpl` | `7908e75`, branch `tickets/DM-57505`, not merged |
 | `lsst.images` | `f969abf`, branch `tickets/DM-57505`, not merged |
+| `astropy` | 8.0.1, as installed in the LSST stack environment `lsst-scipipe-14.0.0` |
+| CFITSIO, for comparison | `HEASARC/cfitsio`, branch `develop`: `imcompress.c` as last changed by `2a931f8` (2026-12-09), and `quantize.c` as last changed by `1092acc` (2025-07-17) |
 
 ## Contents
 
@@ -37,7 +39,12 @@ Revisions checked, as of 2026-12-17:
 
 - [fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55](#fitsrs-subtractive_dither_2-zero-marker-pixels-decode-to-zzero-since-pr-55)
 - [fitsrs: quantized float64 tiles are returned as f32](#fitsrs-quantized-float64-tiles-are-returned-as-f32)
+- [fitsrs: tiles stored in GZIP_COMPRESSED_DATA decode as zeros](#fitsrs-tiles-stored-in-gzip_compressed_data-decode-as-zeros)
 - [fitsrs: a tile that fails to decompress silently ends the pixel iteration](#fitsrs-a-tile-that-fails-to-decompress-silently-ends-the-pixel-iteration)
+- [fitsrs: a missing ZDITHER0 defaults to 0, where CFITSIO uses 1](#fitsrs-a-missing-zdither0-defaults-to-0-where-cfitsio-uses-1)
+- [fitsrs: the ZQUANTIZ value NONE is not recognized](#fitsrs-the-zquantiz-value-none-is-not-recognized)
+- [fitsrs: constant ZSCALE and ZZERO keywords are not read](#fitsrs-constant-zscale-and-zzero-keywords-are-not-read)
+- [fitsrs: UNCOMPRESSED_DATA must hold the image type, one element per pixel](#fitsrs-uncompressed_data-must-hold-the-image-type-one-element-per-pixel)
 - [fitsrs: the README does not say variable-length array columns are supported](#fitsrs-the-readme-does-not-say-variable-length-array-columns-are-supported)
 - [starlink-ast: no public way to normalize or validate a unit string](#starlink-ast-no-public-way-to-normalize-or-validate-a-unit-string)
 - [starlink-ast: unknown unit names are accepted as new base units](#starlink-ast-unknown-unit-names-are-accepted-as-new-base-units)
@@ -59,6 +66,7 @@ Revisions checked, as of 2026-12-17:
 - [tadpl: FITS_SOURCE_REGEX uses Unicode character classes](#tadpl-fits_source_regex-uses-unicode-character-classes)
 - [tadpl: duplicate mask plane names are accepted](#tadpl-duplicate-mask-plane-names-are-accepted)
 - [tadpl: the FITS reader checks neither datatype nor shape against the tree](#tadpl-the-fits-reader-checks-neither-datatype-nor-shape-against-the-tree)
+- [astropy: RICE_1 without quantization truncates float planes to integers](#astropy-rice_1-without-quantization-truncates-float-planes-to-integers)
 
 ### [Addressed here, not going upstream](#addressed-here-not-going-upstream)
 
@@ -82,26 +90,42 @@ Revisions checked, as of 2026-12-17:
   `lossy_images_agree_within_the_quantization_step` fails because `IMAGE[0][0]` reads as 54912108.0, and with `return 0.0;` restored every test passes.
 - Consequence: pixels astropy writes as exact zero in a quantized, dithered image come back as a large offset.
   The crate cannot move from the pinned branch to master until this is fixed.
-- Handled in: the pinned branch `bc9616c` has `return 0.0;` (commit `4febbf7`), so the crate is unaffected; `Cargo.toml` carries the pin.
-  After the fix the crate can depend on the public repository, which also lets CI fetch it.
-- Status: not yet reported.
-  Suggested text for a report:
-
-  > After #55 a `SUBTRACTIVE_DITHER_2` zero-marker pixel decodes to `ZZERO` instead of 0.0.
-  > In `F64Keywords::unquantize` and `F32Keywords::unquantize` (`src/hdu/data/bintable/tile_compressed/mod.rs`, at 07481d8) the `if value == ZERO_VALUE` branch is now the expression `0.0`, so it feeds `value.mul_add(self.scale, self.zero)` and the result is `ZZERO`.
-  > Patch 1 of the #49 comment had `return 0.0;`.
-  > With that restored, the lossy `ZBITPIX = -32` RICE_1 + `SUBTRACTIVE_DITHER_2` DP2 files read bit for bit as astropy reads them, and a regression test should check a zero-marker pixel in a tile whose `ZZERO` is not zero.
+- Handled in: the pinned `f6f09e4` has `return 0.0;` (commit `e37a43c` on the PR #57 branch), so the crate is unaffected; `Cargo.toml` carries the pin.
+  `lossy_images_agree_within_the_quantization_step` in `src/archive/fits.rs` checks the zero-marker pixels.
+- Status: reported in [PR #57](https://github.com/cds-astro/fitsrs/pull/57) (commit `e37a43c`), not merged.
 
 ### fitsrs: quantized float64 tiles are returned as f32
 
 - Location: `src/hdu/data/bintable/tile_compressed/mod.rs` at `07481d8`, `F64Keywords::unquantize` (line 95), which computes `value.mul_add(self.scale, self.zero) as f32`; and `src/hdu/data/bintable/tile_compressed/pixels.rs:695`, `impl Iterator for It<R, F64Keywords>`, whose `type Item = (usize, f32)`.
-  The same holds on the pinned branch.
 - Observed: a quantized `ZBITPIX = -64` image is de-quantized in `f64` and then narrowed to `f32`.
   Measured against master `07481d8` on a 16 by 16 float64 image of `1e8 + 0.001*i`, `RICE_1` with a quantization step of 0.001: astropy reads it back within 0.000255, and fitsrs yields 100000000.0 for all 256 pixels, an error of up to 0.255.
-- Consequence: `tadpl` would return values far less precise than Python's.
-- Handled in: `src/archive/fits.rs`, `FitsArchive::read_array`, whose `TiledPixels::F64` arm returns `Error::Unsupported("tile-compressed float64 images")`.
-- Status: not yet reported.
-  The fitsrs issue list (read 2026-12-17, all states) has no issue or pull request about it.
+  Lossless float64 tiles yield no pixels at `07481d8`, as "fitsrs: a tile that fails to decompress silently ends the pixel iteration" describes.
+- Consequence: with master, `tadpl` would return values far less precise than Python's.
+- Handled in: the pinned `f6f09e4` yields `Pixels::F64` as `(usize, f64)` and decodes lossless 8-byte GZIP tiles (commit `02806d1` on the PR #57 branch).
+  `FitsArchive::read_image` in `src/archive/fits.rs` places those pixels like the other types; `float64_tiles_read_at_double_precision` and `quantized_float64_tiles_agree_within_the_quantization_step` test the fixtures `masked_image-1.0.0-float64` (lossless `GZIP_2`) and `masked_image-1.0.0-float64-lossy` (`RICE_1` with `SUBTRACTIVE_DITHER_2`).
+- Status: reported in [issue #56](https://github.com/cds-astro/fitsrs/issues/56) and [PR #57](https://github.com/cds-astro/fitsrs/pull/57) (commit `02806d1`), neither closed nor merged on 2026-12-17.
+
+### fitsrs: tiles stored in GZIP_COMPRESSED_DATA decode as zeros
+
+- Location: at `07481d8`, `src/hdu/header/extension/bintable.rs:484-486` picks one field for the whole table, `COMPRESSED_DATA` or, without it, `GZIP_COMPRESSED_DATA`, and each `It::next` in `src/hdu/data/bintable/tile_compressed/pixels.rs` reads every tile from that field (lines 250, 352, 453, 554 and 707).
+- The convention: FITS Standard 4.0, section 10.1.3 (Table columns), says that a tile that cannot be quantized may have its raw pixel values compressed with Gzip and stored in `GZIP_COMPRESSED_DATA`, and that "the corresponding COMPRESSED_DATA column for these tiles must contain a null pointer".
+  The choice is per tile: astropy's `compress_image_data` (`astropy/io/fits/hdu/compressed/_tiled_compression.py`) stores a tile that way when quantizing it fails (line 662), and CFITSIO's `imcomp_decompress_tile` reads such a tile from `UNCOMPRESSED_DATA` if the table has that column and otherwise from `GZIP_COMPRESSED_DATA`.
+  astropy quantizes each tile as a single row of pixels through CFITSIO's `fits_quantize_float` (`_quantization.py`, lines 117-138), after setting the tile's NaN pixels to its minimum, or to 0 if every pixel is NaN (`_tiled_compression.py`, lines 650-658).
+  `fits_quantize_float` (`quantize.c` in `HEASARC/cfitsio`) does not quantize a tile whose range is too wide for 32-bit integers at the quantization step, such as one holding `inf`.
+  With a positive quantization level, such as the level of 16 in `tadpl`'s `LOSSY` options, it also does not quantize a tile whose noise estimate is zero.
+  The estimate, from `FnNoise5_float`, is scaled from the median of `|2 v[i] - v[i-2] - v[i+2]|` over the pixels that are not the middle of 5 equal values, and it is zero for a tile of fewer than 9 pixels, for a constant tile, and whenever that median is zero.
+  So a tile goes to `GZIP_COMPRESSED_DATA` if it holds an `inf`, has 8 pixels or fewer, is constant, or is all NaN, which the fill with 0 makes constant.
+  FITS 4.0 §10.1.3 gives, as a reason a tile may not be quantizable, that "most of the pixels have the same value and hence the calculated RMS noise level in the tile is close to zero".
+- Observed: a fallback row has an empty `COMPRESSED_DATA` descriptor and `ZSCALE = 0`, so its pixels decode to 0.0 with no error.
+  Measured with this crate at `bc9616c`, its earlier fitsrs pin on a local branch, on a full DP2 coadd: the 3300×3300 `VARIANCE` has 5 of 484 tiles (150×150) in `GZIP_COMPRESSED_DATA`, and all 112500 of their pixels came back 0.0 where astropy reads 1.26 to `inf`.
+  At `f6f09e4`, both planes of that file and of a full DP2 visit image match astropy bit for bit.
+  Reproduction: the fixture `visit_image-1.1.0-dp2-gzip-tile` puts an `inf` and a NaN in one 6 by 6 `VARIANCE` tile, which astropy stores in `GZIP_COMPRESSED_DATA`; built against `bc9616c` or `07481d8` (with the float64 arm of `FitsArchive::read_image` widening the `f32` values those revisions yield), `tiles_stored_in_gzip_compressed_data_read_exactly` in `src/archive/fits.rs` fails with `VARIANCE[6][6]: got 0, want 1136.6719970703125`.
+- Consequence: silently wrong pixels wherever a writer could not quantize a tile: tiles holding `inf`, as variance planes can, and constant, all-NaN or very small tiles, which in practice means blank regions at the edge of a field and small tiles at the edge of an image.
+- Handled in: the pinned `f6f09e4` (commit `f6f09e4` on the PR #57 branch) reads a tile with an empty `COMPRESSED_DATA` from the first of `UNCOMPRESSED_DATA` and `GZIP_COMPRESSED_DATA` whose descriptor for that row is not empty (`It::tile_location` in `pixels.rs`).
+  The crate cannot see which field a tile came from; `tiles_stored_in_gzip_compressed_data_read_exactly` and `every_fits_fixture_matches_its_reference` (`tests/masked_image.rs`) require the fallback tile to match Python bit for bit, `inf` and NaN included, and the other tiles to match within the quantization step.
+  Choosing the first non-empty field differs from CFITSIO, which chooses by which column exists: for a table with both columns and the tile in `GZIP_COMPRESSED_DATA`, `imcomp_decompress_tile` goes to `UNCOMPRESSED_DATA` and fails with `NO_COMPRESSED_TILE` when that column's descriptor is (0, 0).
+  So fitsrs is more lenient in a case no known writer produces; astropy writes no `UNCOMPRESSED_DATA` column.
+- Status: reported and fixed in [PR #57](https://github.com/cds-astro/fitsrs/pull/57) (commit `f6f09e4`), not merged.
 
 ### fitsrs: a tile that fails to decompress silently ends the pixel iteration
 
@@ -110,9 +134,61 @@ Revisions checked, as of 2026-12-17:
 - Observed: a lossless float64 tile (`GZIP_2`, 8 bytes per pixel) decompresses to an error, which `next` drops, so the iterator yields no pixels and no error.
   The same happens for a decompression error in any tile of any pixel type.
   Measured against `07481d8`.
-- Consequence: a caller that does not count the pixels takes a truncated or empty image for a complete one.
-- Handled in: `src/archive/fits.rs`, `place_pixels`, refuses missing pixels as `Error::Invalid`, so a truncated iterator is caught for the integer and `f32` images the crate reads.
-  Compressed float64 images are refused as unsupported before the pixels are placed (`FitsArchive::read_array`).
+  The pinned `f6f09e4` decodes 8-byte float64 tiles but keeps the `.ok()?` calls (lines 393 and 435, 489 and 530, 584 and 625, 679 and 781, 839 and 941 of `pixels.rs`).
+  The iterator is not fused: after an error it returns `None`, and a further `next()` goes on.
+  Measured at `f6f09e4` on the `IMAGE` of `visit_image-1.1.0-dp2-tiled` (lossless `GZIP_2`, 12 tiles of 5 by 7): with the fifth tile's `COMPRESSED_DATA` descriptor emptied, `next()` yields 115 pixels, then `None`, then the 106 pixels of the sixth tile onwards.
+  With that tile's deflate stream overwritten instead, the call after the `None` panics with an index out of bounds ("the len is 0 but the index is 0") in the `GZIP_2` arm of `It::tile_value` (`pixels.rs:288`).
+  Master `07481d8` panics the same way, at `pixels.rs:172` in the same arm, so the panic does not come from PR #57.
+  The cause: `next` sets `desc.remaining_pixels` to the tile's pixel count before it calls `decompress_tile` (in the `f32` iterator, line 683 before line 760 at `f6f09e4`, and line 578 before line 652 at `07481d8`), so the call after a failed decompression reads the tile's buffer, which the failed GZIP decompression left empty.
+  An empty descriptor fails in `tile_location` (line 679 at `f6f09e4`), before `remaining_pixels` is set, which is why that case goes on to the next tile.
+  The fix is to set `remaining_pixels` only after the decompression succeeds.
+- Consequence: a caller that does not count the pixels takes a truncated or empty image for a complete one, and a caller that keeps calling `next()` after `None` gets the later tiles or a panic.
+- Handled in: `src/archive/fits.rs`, `place_pixels`, takes the pixels with a `for` loop, which stops at the first `None`, and refuses the missing pixels as `Error::Invalid`, so the crate is protected for every image type.
+- Status: not yet reported as an issue; the description of [PR #57](https://github.com/cds-astro/fitsrs/pull/57) lists it under "Not changed here".
+
+### fitsrs: a missing ZDITHER0 defaults to 0, where CFITSIO uses 1
+
+- Location: `src/hdu/data/bintable/tile_compressed/mod.rs` at `f6f09e4`: `F32Keywords::new` (line 226) and `F64Keywords::new` (line 282) set `z_dither_0: z_dither_0.unwrap_or(0)`, and `DitherSequence::start` (line 353) starts the tile in row `r` at entry `(r + ZDITHER0 - 2) mod 10000` of the random table.
+- Observed, by reading the code: a dithered image without `ZDITHER0` starts each tile's dither one entry earlier than CFITSIO does, the first tile at entry 9999 instead of 0, so every dithered pixel is restored with the wrong random value.
+  CFITSIO's `imcomp_get_compressed_image_par` uses a seed of 1 when `ZDITHER0` is absent and refuses one outside 1 to 10000.
+  FITS Standard 4.0, section 10.1.2, gives `ZDITHER0` no default and says it "may be absent if no dithering was applied".
+- Consequence: none for files `tadpl` writes: astropy writes `ZDITHER0` whenever it dithers (`astropy/io/fits/hdu/compressed/header.py`), as CFITSIO's `imcomp_init_table` does, and the crate's dithered fixtures carry it.
+  Only a dithered file from a writer that omits the keyword is affected.
+- Handled in: nothing.
+- Status: not yet reported.
+
+### fitsrs: the ZQUANTIZ value NONE is not recognized
+
+- Location: `src/hdu/header/extension/bintable.rs:345-363` at `f6f09e4` accepts `NO_DITHER`, `SUBTRACTIVE_DITHER_1` and `SUBTRACTIVE_DITHER_2`, and logs "ZQUANTIZ value not recognized" and records no value for anything else.
+  `F32Keywords::new` and `F64Keywords::new` (`tile_compressed/mod.rs`, lines 203-216 and 259-272) then quantize with `NoDither` if the table has a `ZSCALE` or `ZZERO` column.
+- Observed, by reading the code: CFITSIO's `imcomp_init_table` writes `ZQUANTIZ = 'NONE'` for lossless floating-point compression and adds no `ZSCALE` or `ZZERO` column, so fitsrs logs the warning and, finding no such column, decodes the raw values correctly.
+  With `'NONE'` and those columns present, fitsrs de-quantizes the tiles, where CFITSIO's `imcomp_get_compressed_image_par` treats them as not quantized.
+  FITS Standard 4.0, section 10.2.1, lists only the three values fitsrs accepts.
+- Consequence: a spurious warning for CFITSIO's lossless files, and wrong values only for a combination no known writer produces.
+  None for files `tadpl` writes: astropy writes `NO_DITHER` for lossless compression, as in `masked_image-1.0.0-float64`.
+- Handled in: nothing.
+- Status: not yet reported as an issue; the description of [PR #57](https://github.com/cds-astro/fitsrs/pull/57) lists it under "Not changed here".
+
+### fitsrs: constant ZSCALE and ZZERO keywords are not read
+
+- Location: at `f6f09e4`, `F32Keywords::new` and `F64Keywords::new` (`tile_compressed/mod.rs`, lines 186-187 and 242-243) look `ZSCALE` and `ZZERO` up only as columns, and `It::next` for `F32` and `F64` (`pixels.rs`, lines 706-724 and 866-884) uses 1.0 and 0.0 for a missing column.
+  No `ZSCALE` or `ZZERO` header keyword is read anywhere in `src` (searched).
+- Observed, by reading the code: with neither column a tile is not quantized, as in CFITSIO and as FITS Standard 4.0, section 10.2, says.
+  With one of the two as a column, the other's keyword is ignored and 1.0 or 0.0 is used.
+  CFITSIO's `imcomp_get_compressed_image_par` reads a `ZSCALE` or `ZZERO` keyword when the column is absent, but `imcomp_decompress_tile` chooses between those constants and the columns by whether `ZSCALE` is a column, so CFITSIO does not handle one column with one keyword either.
+  The standard (section 10.1.3) defines `ZSCALE` and `ZZERO` only as columns, unlike `ZBLANK`, which may be a keyword.
+- Consequence: none for files `tadpl` writes: astropy writes both as columns.
+- Handled in: nothing.
+- Status: not yet reported.
+
+### fitsrs: UNCOMPRESSED_DATA must hold the image type, one element per pixel
+
+- Location: `It::tile_location` in `src/hdu/data/bintable/tile_compressed/pixels.rs` at `f6f09e4` (lines 198-269, the checks at 239-250) uses an `UNCOMPRESSED_DATA` field only if its `TFORM` type is that of `ZBITPIX` (`B`, `I`, `J`, `E` or `D`) and its descriptor holds exactly one element per tile pixel; otherwise the iterator ends.
+- Observed, by reading the code: CFITSIO's `imcomp_decompress_tile` reads the descriptor's element count with `fits_read_col` or `fits_read_colnull` in the caller's data type, which converts from the column's type.
+  CFITSIO wrote `UNCOMPRESSED_DATA` for tiles it could not quantize until about 2011 (a comment in `imcomp_decompress_tile`), and `imcomp_write_nocompress_tile` writes it as `1PI`, `1PJ` or `1QE` for the data type it is given.
+- Consequence: a file whose `UNCOMPRESSED_DATA` has another element type reads in CFITSIO and not in fitsrs.
+  None for files `tadpl` writes: astropy writes no `UNCOMPRESSED_DATA` column.
+- Handled in: nothing.
 - Status: not yet reported.
 
 ### fitsrs: the README does not say variable-length array columns are supported
@@ -317,6 +393,21 @@ Revisions checked, as of 2026-12-17:
 - Handled in: `src/archive/fits.rs`, `read_array`, refuses a datatype or shape that differs from the reference; that is stricter than Python.
 - Status: not yet reported.
 
+### astropy: RICE_1 without quantization truncates float planes to integers
+
+- Location: in astropy 8.0.1, `astropy/io/fits/hdu/compressed/header.py:343` adds the `ZSCALE` and `ZZERO` columns for a floating-point image only when `quantize_level != 0.0`, and `compress_image_data` (`_tiled_compression.py:631`) quantizes a tile only when the table has a `ZSCALE` column.
+  Without quantization the floating-point pixels go to the codec as they are, and `Rice1.encode` (`_codecs.py:299-303`) converts them with `.astype(f"i{self.bytepix}", copy=False)`, dropping the fractional part.
+  Nothing refuses the combination, as CFITSIO's `imcomp_init_table` does: "Lossless compression of floating point images must use GZIP".
+- The `tadpl` side: `FitsCompressionOptions.make_hdu` in `tadpl/python/tadpl/fits/_common.py:242-269` at `7908e75` passes the algorithm and `quantize_level=0.0` to astropy's `CompImageHDU` when `quantization` is `None`, so `FitsCompressionOptions(algorithm=RICE_1)` exposes the combination, and nothing in `tadpl` refuses it for a floating-point array.
+- Observed, run on 2026-12-17 with astropy 8.0.1: the dp2 visit image fixture written with `FitsCompressionOptions(algorithm=RICE_1)` for its image and variance has `ZBITPIX = -32`, `ZCMPTYPE = 'RICE_1'`, `ZQUANTIZ = 'NO_DITHER'` and no `ZSCALE` column, and reads back truncated to integers, 1136.8849 as 1136.0, with no error.
+  `CompImageHDU` alone does the same, and so does a float64 plane.
+  fitsrs at `f6f09e4` takes the stored integers as IEEE bits, so 1136 reads as 1.59e-42; by reading `imcomp_decompress_tile`, CFITSIO does the same.
+- Consequence: a `tadpl` user can write a float plane that silently loses its fractional part, and Python and this crate then read different wrong values.
+- Handled in: nothing; the crate returns what fitsrs decodes.
+- Status: not yet reported.
+  The report belongs with astropy, which could refuse `RICE_1` for an unquantized floating-point image as CFITSIO does.
+  Optionally, `tadpl` could refuse the combination in `make_hdu` as well, which would protect its users whatever the astropy release.
+
 ## Addressed here, not going upstream
 
 ### starlink-ast: conversion from nJy to nJy**2 exists and squares the value
@@ -343,8 +434,8 @@ Revisions checked, as of 2026-12-17:
 - Location: [PR #52](https://github.com/cds-astro/fitsrs/pull/52), merged 2026-12-17 as `2059db2`.
 - Observed: quantized float tiles from astropy decoded to wrong values ([issue #49](https://github.com/cds-astro/fitsrs/issues/49)).
 - Consequence: the crate pinned a branch carrying the fix.
-- Handled in: `Cargo.toml` pins `bc9616c`, which carries the fix, in a local clone, so CI cannot fetch it.
-  The pin stays until the zero-marker regression above is fixed, and then it can move to the public URL.
+- Handled in: `Cargo.toml` pins `timj/fitsrs` `f6f09e4`, the branch of PR #57, which is master `07481d8` with three commits on top, so it carries the fix and CI can fetch it.
+  The pin can move to master once PR #57 merges.
 - Moved here because: PR #52 merged on master.
 
 ### fitsrs: tile-compressed integers were scaled through f32
