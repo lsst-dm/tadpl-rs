@@ -197,3 +197,23 @@ fn nesting_limit_is_the_one_python_applies() {
         Err(Error::Json(_))
     ));
 }
+
+#[test]
+fn empty_units_are_dimensionless() {
+    let mi = read_edited(|t| {
+        t.replace("\"unit\": \"nJy\"", "\"unit\": \"\"")
+            .replace("\"unit\": \"nJy**2\"", "\"unit\": \"\"")
+    })
+    .unwrap();
+    assert_eq!(mi.image().unit(), Some(""));
+    assert_eq!(mi.variance().unit(), Some(""));
+}
+
+#[test]
+fn missing_variance_unit_beside_an_empty_image_unit_is_empty() {
+    let mi = read_edited(|t| {
+        without_unit(&t, "\"unit\": \"nJy**2\"").replace("\"unit\": \"nJy\"", "\"unit\": \"\"")
+    })
+    .unwrap();
+    assert_eq!(mi.variance().unit(), Some(""));
+}

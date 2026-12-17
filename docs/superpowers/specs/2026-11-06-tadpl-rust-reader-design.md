@@ -607,5 +607,8 @@ An option in AST for strict unit validation, matching VOUnit or similar, would l
   A variance without a unit gets the square of the image unit as AST normalizes it, which can differ from astropy's rendering for compound units, for example `(nJy**2)*electron**-2` for `nJy / electron`, while comparing equal.
   A variance with a unit is accepted only if AST converts it to the square of the image unit and the conversion simplifies to an identity mapping, so `nJy2` is accepted for `nJy` and `Jy**2` is refused.
   AST accepts unit names that astropy refuses, since it treats an unknown name as a new base unit, so the crate is more lenient than Python about unrecognized names; a string AST cannot parse at all is refused.
+  AST cannot express dimensionless units: it normalizes every pure number to the empty unit and converts the empty unit to nothing.
+  astropy reads `""` as dimensionless and a pure number such as `"2"` as dimensionless with that scale, so the crate compares those by scale itself, with astropy's tolerance of a few units of rounding, and the square of `""` is `""`.
+  Python's outcome for these is matched; only the unit strings that mix a number with a name, such as `2 nJy`, go through AST.
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.
