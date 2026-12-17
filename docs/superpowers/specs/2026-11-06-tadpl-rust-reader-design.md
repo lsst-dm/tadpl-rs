@@ -1,12 +1,13 @@
 # tadpl: a read-only Rust reader for Rubin masked images
 
-Status: experimental design, 2026-11-06.
+Status: experimental design, 2026-11-06; updated 2026-12-16 for the Python package split, the `fitsrs` findings, and extensibility (other archive formats, a writer, product crates).
 
-Repository paths such as `python/...`, `schemas/`, `tests/data/schemas/` and `doc/` refer to the Python `lsst/images` repository (`../images` beside this one), not to `tadpl-rs`.
+Paths that start with `tadpl/` refer to the Python `tadpl` repository (`../tadpl` beside this one), and paths that start with `images/` refer to the Python `lsst/images` repository (`../images`).
+Neither means this repository, `tadpl-rs`.
 
 ## Intent
 
-Rubin data releases ship image products (visit images, difference images, cell coadds) as FITS files written by the Python `lsst.images` package.
+Rubin data releases ship image products (visit images, difference images, cell coadds) as FITS files written by the Python `lsst.images` package, which builds its products on the generic models of the Python `tadpl` package.
 A Rust viewer that opens one of these files today sees three unrelated HDUs called `IMAGE`, `MASK` and `VARIANCE`.
 It does not know they belong together, it does not know what the mask bits mean, and it can only use the FITS-WCS approximation in the headers.
 
@@ -19,12 +20,17 @@ Firefly may use it later.
 
 The work is also an experiment to learn how much of the Python models Rust can represent, and whether serde is an adequate stand-in for pydantic when reading.
 
-The name follows an upcoming split of the Python package: `tadpl` will hold the core models (Image, Mask, MaskedImage, SkyProjection, transforms, serialization) and `lsst.images` will hold Rubin-specific models such as `VisitImage` and `DifferenceImage`.
-The Rust crate mirrors the core.
+The name follows the Python `tadpl` package.
+The original Python `lsst.images` package has been split in two.
+`tadpl` holds the generic models (Image, Mask, MaskedImage, SkyProjection, transforms, serialization) and the `tadpl-admin` tooling.
+`lsst.images` holds the Rubin-specific models such as `VisitImage`, `DifferenceImage` and `CellCoadd`, built on `tadpl`.
+The Rust crate mirrors the Python `tadpl` core.
+If it works, a second crate, `lsst-images-rs`, will mirror `lsst.images` on top of it, with native `VisitImage` and `DifferenceImage` types.
 
 ## Goals
 
-- Open any product whose JSON tree contains the masked-image core and return a `MaskedImage`.
+- Open any product whose JSON tree contains the masked-image core and return a `MaskedImage`, without knowing the product.
+- Read FITS and JSON archives through one format-neutral archive interface, as Python does.
 - Expose mask planes by name, with their descriptions.
 - Provide the full AST sky projection stored in the file, not the FITS-WCS approximation in the headers.
 - Compile for `wasm32-unknown-unknown` from the first commit.
@@ -35,19 +41,21 @@ The Rust crate mirrors the core.
 These are calls made in the design discussion, not requirements from the data.
 
 - Writing files.
-- Formats other than FITS (HDF5, NDF, JSON-only archives).
+  The design must not make a later writer hard (see Designing for later work).
+- HDF5 (NDF) and ASDF archives.
+  The archive interface must admit them as further backends.
 - PSFs, aperture corrections, backgrounds, summary statistics, `obs_info`, provenance, noise realizations, mask fractions, and other product-specific components.
 - Partial or cutout reads; whole images are read.
 - Full JSON-schema validation, or re-implementing pydantic validators beyond what the core needs.
 - Rubin-specific product types (`VisitImage`, `DifferenceImage`, `CellCoadd`).
-  These could later wrap a `MaskedImage`, mirroring the `tadpl` / `lsst.images` split.
+  They belong in `lsst-images-rs`, and this crate's public API must let that crate build them (see Designing for later work).
 - Viewer integration; the GAIA prototype is a separate project that depends on this crate.
 
 ## Anti-goals
 
 The crate fails even if it otherwise works when any of these happen:
 
-- Sky coordinates disagree with Python `lsst.images` reading the same file.
+- Sky coordinates disagree with the Python packages (`tadpl` with `lsst.images`) reading the same file.
 - A dependency or code path breaks the wasm32 build.
 - A file is silently misread, for example one whose `min_read_version` is newer than the crate supports, or one with a structure the crate does not understand.
 
@@ -57,11 +65,20 @@ These were decided by the project owner during the discussion.
 
 - A standalone crate named `tadpl`.
 - FITS reading uses the CDS [`fitsrs`](https://github.com/cds-astro/fitsrs) crate.
-  [PR #48](https://github.com/cds-astro/fitsrs/pull/48) (branch `lsst-fits-data`) fixes reading of these files' tile-compressed HDUs; depend on that branch until it is released.
+  [PR #48](https://github.com/cds-astro/fitsrs/pull/48) (merged 2026-11-09) fixed reading these files' tile-compressed HDUs.
+  Master still decodes quantized floating-point tiles wrongly ([issue #49](https://github.com/cds-astro/fitsrs/issues/49); see Risks and unknowns).
+  Depend on fitsrs from git at a revision that has [PR #52](https://github.com/cds-astro/fitsrs/pull/52) and the issue #49 fixes, until those are merged and released.
 - AST uses the `starlink-ast` crate from the pure-Rust port (`Starlink/starlink-ast-rs` on GitHub, crate `crates/starlink-ast`), which already builds for wasm32 and provides `serial::from_native_string`.
 - The public result is a `MaskedImage`-like object mirroring the Python class, not loose components.
 - The viewer works from AST `GRID` coordinates, so the image origin is applied with a `ShiftMap` in front of the pixel-to-sky transform.
-- Read-only and FITS-only for now.
+- Read-only for now.
+- FITS and JSON archives in the first build (2026-12-16).
+  HDF5 (NDF) comes later, and ASDF once the `tadpl` ASDF interface is stable and STScI formally adopts a Rust ASDF crate.
+- The crate must be designed so that other archive formats, a writer, and product crates can be added without reworking it (2026-12-16).
+- Rubin product types go in a separate crate, `lsst-images-rs`, that depends on this one (2026-12-16).
+  Its `VisitImage` holds a `MaskedImage` by composition, and its tree model hands this crate the masked-image core through a trait.
+- The crate keeps no list of product schemas (2026-12-16).
+  It reads any product with a masked-image core as a `MaskedImage`, so that viewers such as Firefly and Aladin Lite get the mask planes and the true sky projection without depending on a crate for every mission's product types.
 - Wasm compatibility is required from the start even though the first consumer is a native app.
 
 ## Designer's calls
@@ -69,15 +86,17 @@ These were decided by the project owner during the discussion.
 These were made while writing the design and have not been confirmed by the project owner.
 
 - The crate lives in its own new repository.
-  It keeps copies of the JSON fixtures from `tests/data/schemas/` and of small FITS files written by the Python package, with a script that refreshes them from a Python checkout.
+  It keeps copies of the JSON fixtures from `tadpl/tests/data/schemas/` (core schemas) and `images/tests/data/schemas/` (products), and of small FITS files written by the Python packages, with a script that refreshes them from the two Python checkouts.
 - Hand-written serde types for the core rather than code generated from the JSON schemas (see below).
 - The mask mirrors the Python in-memory layout.
 - Pointer-form mappings parse but are reported as unsupported.
+- The archive interface, the pointer and tree types, the cargo features and the writer-readiness rules in Designing for later work.
 - The non-goals above.
 
 ## The file format
 
-Everything below was confirmed against the Python source in `lsst/images` and the example file `x.fits` (a minified DP2 visit image).
+Everything below was confirmed against the Python source and the example file `x.fits` (a minified DP2 visit image).
+The source was checked in `lsst/images` before the split; the core code it cites now lives in `tadpl`, and the references below give the current locations.
 
 ### Primary header
 
@@ -91,7 +110,10 @@ Everything below was confirmed against the Python source in `lsst/images` and th
 The `INDEX` HDU is a binary table with one row per HDU and columns `EXTNAME`, `EXTVER`, `XTENSION`, `ZIMAGE`, `HDRADDR`, `DATADDR`, `DATSIZE`.
 It lets a reader seek straight to any HDU without walking the file.
 
-The schema URL host and path may change after the package split, so identify the schema by the trailing `<name>-<version>` rather than the full URL.
+A published schema version never changes its URL, so existing files, and the core schemas that moved to `tadpl`, still use `https://images.lsst.io/schemas/`.
+New versions of the `tadpl` core schemas will use `https://tadpl.lsst.io/schemas/`, and other packages mint URLs under their own sites.
+So identify the schema by the trailing `<name>-<version>`, never by the host.
+Python checks only the `https://{host}/.../schemas/{name}-{version}` form (`ArchiveInfo.from_schema_url` in `tadpl/python/tadpl/serialization/_input_archive.py`).
 
 ### The JSON HDU
 
@@ -104,7 +126,7 @@ Python writes the non-standard tokens `NaN`, `Infinity` and `-Infinity` (for exa
 
 ### The masked-image core of every product
 
-The top-level trees of `visit_image-1.1.0`, `difference_image-1.2.0`, `cell_coadd-1.0.0` and `masked_image-1.0.0` all have the keys `image`, `mask`, `variance` and `sky_projection`, and all four reference the same schema definitions.
+The top-level trees of `visit_image-1.1.0`, `difference_image-1.3.0`, `cell_coadd-1.0.0` and `masked_image-1.0.0` all have the keys `image`, `mask`, `variance` and `sky_projection`, and all four reference the same schema definitions.
 Deserializing only those keys, plus `schema_version` and `min_read_version`, and ignoring everything else, is how one `MaskedImage::read` serves every product.
 
 Every model node that is an "archive tree" carries `schema_version` (semver string), `min_read_version` (integer) and `schema_url`.
@@ -139,6 +161,9 @@ Every model node that is an "archive tree" carries `schema_version` (semver stri
 
 Pixel HDUs are tile-compressed images (binary tables with `ZIMAGE = T`).
 The writer defaults to lossless `GZIP_2` with one-row tiles, and also supports `GZIP_1`, `RICE_1` and quantization with `NO_DITHER`, `SUBTRACTIVE_DITHER_1` or `SUBTRACTIVE_DITHER_2`.
+DP2 visit images use lossy `RICE_1` with `SUBTRACTIVE_DITHER_2` for `IMAGE` and `VARIANCE` (one-row tiles, per-tile `ZSCALE`/`ZZERO` columns, no `ZBLANK`), and lossless `GZIP_2` for `MASK`.
+In these tiles `ZZERO` is about 3e9 and the quantized integers sit near `i32::MIN`, so de-quantization must be done in double precision.
+`SUBTRACTIVE_DITHER_2` stores pixels that are exactly zero as `-2147483646`, which decodes to `0.0`.
 The pixel headers also contain a FITS-WCS approximation and an `A` linear WCS from the FITS array to logical pixels; the crate does not need either.
 
 ### Masks (`mask`)
@@ -163,7 +188,7 @@ The pixel headers also contain a FITS-WCS approximation and an `A` linear WCS fr
   The JSON is authoritative.
 - A `data` entry with a 3-D shape is the native layout used by non-FITS archives; FITS files written by the Python package never contain one.
 
-Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerializationModel.deserialize` in `python/lsst/images/_mask.py`.
+Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerializationModel.deserialize` in `tadpl/python/tadpl/_mask.py`.
 
 ### Sky projection (`sky_projection`)
 
@@ -187,7 +212,7 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
   - `FOCAL_PLANE`: `instrument`, `visit` (optional), `unit`.
   - `FIELD_ANGLE`: `instrument`, `visit` (optional).
   - `TRACT`: `skymap`, `tract`, `bbox`.
-  - `GENERAL`: `unit`, plus other fields.
+  - `GENERAL`: `unit`.
 - A box is `{"y": {"start", "stop"}, "x": {"start", "stop"}}` with exclusive `stop`.
 - A mapping is either:
   - inline: `{"ast": "<AST native encoding>"}`.
@@ -210,23 +235,33 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
   Then it adds a `GRID` frame at the base with `ShiftMap(1 − x0, 1 − y0)` and makes it the new base.
   A stored FrameSet's intermediate frames (`IWC` and so on) are collapsed into the mapping, not kept; the Rust equivalent does the same.
 
-Python reference: `TransformSerializationModel.deserialize`, `Transform.from_fits_wcs`, `Transform.as_fits_wcs` and `_prepend_ast_shift` in `_transforms/_transform.py`, `SkyProjection.pixel_to_sky` in `_transforms/_sky_projection.py`, `CameraFrameSet` in `cameras/_camera_frame_set.py`.
+Python reference: `TransformSerializationModel.deserialize`, `Transform.from_fits_wcs`, `Transform.as_fits_wcs` and `_prepend_ast_shift` in `tadpl/python/tadpl/_transforms/_transform.py`, `SkyProjection.pixel_to_sky` in `tadpl/python/tadpl/_transforms/_sky_projection.py`, `CameraFrameSet` in `images/python/lsst/images/cameras/_camera_frame_set.py`.
 
 ### Versioning
 
-The rule from `doc/schema-versioning.rst`: reject a node when its on-disk `min_read_version` is greater than the major version of that schema the reader supports.
+The rule from `tadpl/doc/schema-versioning.rst`: reject a node when its on-disk `min_read_version` is greater than the major version of that schema the reader supports.
 The on-disk `schema_version` major is deliberately not checked.
 No migrations are registered for any of these schemas today.
+
+Each backend also stamps its container layout: `FMTVER` in the FITS primary header, `FORMAT_VERSION` in NDF, nothing in JSON.
+Python rejects a file whose container version is newer than it knows (`_check_format_version` in `tadpl/python/tadpl/serialization/_common.py`), and so does the crate; the FITS layout it reads is version 1.
 
 Every core node carries its own stamp, in every product fixture including the as-shipped cell coadd: `image` and `variance` declare `image-1.0.0`, `mask` declares `mask-1.0.0`, `sky_projection` declares `sky_projection-1.0.0`, and its `pixel_to_sky` declares `transform-1.0.0`.
 That lets the crate find a masked image inside any product without modeling the whole product.
 
-Which products open (decided by the project owner):
+Which products open (decided by the project owner; revised 2026-12-16 to drop the list of known products):
 
 - A product opens, whatever its name, when its top-level `image` and `variance` nodes declare the `image` schema, its `mask` node declares the `mask` schema, its `sky_projection` (if present) declares `sky_projection`, and every one of those nodes, and the transforms inside the projection, passes the `min_read_version` check for its own schema.
-- For a product the crate knows by name (`visit_image`, `difference_image`, `cell_coadd`, `masked_image`), the product-level `min_read_version` is checked too.
-- For a product the crate does not know, it opens on the strength of the node checks, and the result reports the product's schema name and version so the caller can tell it is unrecognized.
-- Accepted residual risk: a future product could reuse the `image` key for something semantically different while carrying a valid stamp.
+- The only product schema this crate knows is its own `masked_image`, whose product-level `min_read_version` is checked too.
+- Any other product opens on the strength of the node checks, and the result reports the product's schema name and version so the caller can tell what it is.
+  Checking a product's own version is the job of the crate that models it, such as `lsst-images-rs`.
+- Accepted residual risks:
+  - a future product could reuse the `image` key for something semantically different while carrying a valid stamp;
+  - a product could raise its own `min_read_version` for a change that also alters how its core should be read, and this crate would not see it.
+  A file that declares its `tadpl` base model would remove both (see Future directions, A declared `tadpl` base model).
+
+`DATAMODL` names only the top-level schema, and a reader cannot be expected to download a product's JSON schema to learn that it extends `masked_image`.
+Python has the same gap: without `lsst.images` installed, `tadpl` cannot open a visit image at all, because `tree_class_for_info` (`tadpl/python/tadpl/serialization/_io.py`) rejects a schema that no installed package registers.
 
 ## Can serde represent these models?
 
@@ -237,8 +272,10 @@ The models are plain records, optional fields, lists, and discriminated unions, 
 - Serde ignores unknown fields by default, so the crate can read just the core of a larger product and keep working when Python adds fields.
 - `frame_type`-tagged frames map to an internally tagged enum, wrapped in an untagged enum to admit the bare `"ICRS"` string.
 - Inline-versus-pointer mappings and the four `data` shapes map to untagged enums.
-- Python's generic models (`ImageSerializationModel[P]`) have one concrete form per archive type; for FITS, `P` is always the pointer model (`{column, row}`), so no generics are needed.
-  The published schemas instead instantiate `P` with `ArrayReferenceModel`, so they do not exactly describe the pointer fields of a FITS file.
+- Python's generic models (`ImageSerializationModel[P]`) take the archive's pointer model as `P`: `{column, row}` for FITS (`PointerModel` in `tadpl/python/tadpl/fits/_common.py`), `{"$ref": "#/indirect/<n>"}` for JSON (`JsonRef` in `tadpl/python/tadpl/serialization/_common.py`), and `{path}` for NDF (`NdfPointerModel` in `tadpl/python/tadpl/ndf/_common.py`).
+  The three forms have disjoint keys, so one untagged enum covers them, and the models need no type parameter (see Designing for later work).
+  The published schemas instead instantiate `P` with `ArrayReferenceModel`, so they do not exactly describe the pointer fields of any archive.
+- Serde types are independent of the data format, so the same models can later read an ASDF tree, which is YAML, with a YAML deserializer.
 
 What serde does not provide is pydantic's validators: the version-compatibility check, cross-field consistency checks (lengths of `frames`/`bounds`/`mappings`), and normalization of older spellings.
 Those are written by hand, and only for the core.
@@ -251,11 +288,18 @@ The design calls for hand-written types for the core instead.
 This shape is the designer's proposal, not something the project owner has reviewed in detail.
 
 ```rust
-// Core entry points; wasm-safe.
+// Core entry points; wasm-safe.  The format (FITS or JSON) is detected from the leading bytes.
 MaskedImage::from_bytes(bytes: &[u8]) -> Result<MaskedImage>
 MaskedImage::from_reader<R: Read + Seek>(r: R) -> Result<MaskedImage>
 // Native only.
 MaskedImage::read(path: impl AsRef<Path>) -> Result<MaskedImage>
+
+// Building blocks for product crates such as lsst-images-rs.
+pub fn open_archive(bytes: &[u8]) -> Result<Box<dyn InputArchive + '_>>;
+pub trait InputArchive { /* see Designing for later work */ }
+pub trait MaskedImageTree { /* the core nodes of any product's tree model */ }
+MaskedImage::from_model(tree: &dyn MaskedImageTree, archive: &dyn InputArchive) -> Result<MaskedImage>
+Image::from_model(..), Mask::from_model(..), SkyProjection::from_model(..)  // same pattern
 
 pub struct MaskedImage {
     pub image: Image,
@@ -282,23 +326,135 @@ impl SkyProjection {
 }
 ```
 
-- Names mirror the Python classes so that someone who knows `lsst.images` can read the Rust API.
+- Names mirror the Python classes so that someone who knows the Python `tadpl` package can read the Rust API.
 - The mask mirrors the Python in-memory layout (plane schema plus packed bits) so that plane indices match Python; the on-disk int32 chunking stays private.
 - Pixel arrays use the `ndarray` crate.
-- The JSON-model types are public in a `serialization` module, so a caller can read other parts of the tree without the crate modeling them.
+- The serde model types are public in a `model` module, so a caller can read other parts of the tree without the crate modeling them.
+
+## Designing for later work
+
+The first build reads FITS and JSON archives and returns a `MaskedImage`.
+Three later pieces of work must fit without reworking it: more archive formats, a writer, and product crates such as `lsst-images-rs`.
+This section is the designer's proposal for how.
+
+### Archive formats
+
+Python separates the tree from the archive that holds its binary parts: `InputArchive` in `tadpl/python/tadpl/serialization/_input_archive.py` resolves array references, tables and pointers, and each backend (`tadpl/python/tadpl/fits`, `json`, `ndf`) implements it.
+The crate mirrors that split with a public, object-safe trait:
+
+```rust
+pub trait InputArchive {
+    fn info(&self) -> &ArchiveInfo;                              // format, schema name and version, from the top-level stamp
+    fn tree(&self) -> Result<TreeSource>;                        // the top-level tree
+    fn pointer(&self, pointer: &PointerModel) -> Result<TreeSource>;  // a separately stored subtree
+    fn read_array(&self, reference: &ArrayReference) -> Result<NdArray>;
+    fn get_array(&self, array: &PlainArray) -> Result<NdArray> { /* provided: inline arrays decoded here, references sent to read_array */ }
+}
+
+#[non_exhaustive] pub enum TreeSource { Json(String) }      // later: Yaml(String) for ASDF
+impl TreeSource { pub fn parse<T: DeserializeOwned>(&self) -> Result<T>; }
+
+#[non_exhaustive] #[serde(untagged)]
+pub enum PointerModel {
+    Fits { column: Opaque, row: usize },                   // column: a table-column model, kept uninterpreted
+    Json { #[serde(rename = "$ref")] reference: String },  // "#/indirect/<n>"
+    Ndf { path: String },
+}
+
+#[non_exhaustive] pub enum NdArray { U8(ArrayD<u8>), I16(ArrayD<i16>), I32(ArrayD<i32>), F32(ArrayD<f32>), F64(ArrayD<f64>) }
+```
+
+- Each format is a backend behind a cargo feature: `fits` (default, needs `fitsrs`) and `json` (default, no extra dependency) in the first build; `hdf5` and `asdf` later.
+  The core (models, `MaskedImage`, the trait) builds with no backend at all, and CI checks that.
+- `open_archive` detects the format from the leading bytes, as Python's `backend_for_stream` does (`tadpl/python/tadpl/serialization/_backends.py`): `SIMPLE  =` for FITS, `{` after whitespace for JSON, and later the HDF5 signature.
+  Gzip and zstd compressed files, which Python accepts, are left for later.
+- Arrays come back with any number of dimensions, as Python's `get_array` does.
+  `Image` requires two; `Mask` requires two-dimensional `int32` chunks in the first build.
+  NDF stores masks in their native three-dimensional `uint8` layout (`_prefer_native_mask_arrays` in `tadpl/python/tadpl/ndf/_output_archive.py`), so the NDF backend adds that branch to `Mask` without changing the trait.
+- The JSON backend is the whole file: the tree is the document, arrays are inline only (Python's JSON archive rejects references too), and pointers name entries of the top-level `indirect` list.
+- The NDF backend stores the tree as JSON text at `/MORE/TADPL/JSON` and arrays at HDF5 paths named by `ndf:` sources.
+  The candidate HDF5 library is [`hdf5-pure`](https://docs.rs/hdf5-pure/) (0.48.0 on 2026-12-16, MIT or Apache-2.0), a pure-Rust HDF5 reader and writer.
+  Its documentation says it builds for `wasm32-unknown-unknown` with no C dependencies, reads a file from a byte vector (`File::from_bytes`), and decodes deflate-compressed chunks in pure Rust, so the NDF backend could stay wasm-safe and a writer could use the same crate.
+  It has not yet been tried on files written by Python's NDF backend.
+  The older `hdf5` crates bind the C library, which does not build for `wasm32-unknown-unknown`.
+- An ASDF backend parses a YAML tree into the same serde models through `TreeSource::Yaml`; the Python models already use the ASDF schemas for arrays, units and times (`tadpl/python/tadpl/serialization/_asdf_utils.py`), and the Rust models mirror them.
+- Python archives cache the object each pointer resolves to, so a shared object is built once.
+  The first build resolves FITS pointers to their JSON rows but builds nothing from them, because pointer-form mappings are unsupported, so the cache arrives with the first code that does.
+- A method added to the trait later gets a provided implementation that returns `Error::Unsupported`, so existing backends keep compiling.
+  Tables (`get_table` in Python), needed by product crates for PSFs and similar components, are expected to arrive that way.
+  `Error` is `#[non_exhaustive]` for the same reason.
+
+### A writer
+
+A writer would mirror Python's `OutputArchive` (`tadpl/python/tadpl/serialization/_output_archive.py`) as a second trait, implemented per backend beside the input side, and would turn the in-memory types back into the same serde models.
+What the first build does so that this stays easy:
+
+- The in-memory types hold only format-independent data: pixels as `ndarray` arrays, units as strings, the bounding box, the mask in Python's in-memory layout with its plane schema.
+  The 31-plane `int32` chunking belongs to the serialized mask model, not the in-memory `Mask`: it is undone when the model is read (`unpack_chunks`), and a writer adds the reverse, as Python's `MaskSchema.split` does.
+  Tile compression and other FITS details stay inside the FITS backend.
+- The serde models derive `Serialize` as well as `Deserialize`, and the core node models hold every field Python writes for those nodes, including the `ArchiveTree` base fields (`schema_version`, `metadata` and the others in `tadpl/python/tadpl/serialization/_common.py`), `byteorder`, and the transform `bounds`.
+  A field the crate does not interpret, such as `bounds` (a union of boxes, cell-grid bounds, regions and intersections in `tadpl/python/tadpl/_concrete_bounds.py`), is kept as an `Opaque` value: a lossless, `NaN`-tolerant JSON value that preserves key order.
+  `serde_json::Value` cannot do this, because it turns `NaN` into `null`.
+  A test checks that every core node of every fixture parses with no unknown fields.
+- `SkyProjection` keeps the frames, bounds and per-step mappings of the transform it was built from, and the `fits_approximation`, not only the composed mapping.
+  The `starlink-ast` port can write AST objects back with `to_native_string`.
+- Two things are left to the writer itself: emitting `NaN` and `Infinity` the way Python does (`serde_json` cannot, and the `json5` crate's output has not been checked against Python's), and recomputing `fits_approximation` after an edit.
+
+### Product crates (`lsst-images-rs`)
+
+In Python, `VisitImage` subclasses `MaskedImage`, and `VisitImageSerializationModel` subclasses `MaskedImageSerializationModel`, re-declaring `image`, `mask`, `variance` and `sky_projection` and adding the product's own fields (`images/python/lsst/images/_visit_image.py`).
+`DifferenceImage` in turn extends `VisitImage`, adding a convolution kernel and template information.
+Rust has no inheritance, so the crates use composition plus a trait (decided 2026-12-16):
+
+```rust
+// in tadpl
+pub trait MaskedImageTree {
+    fn schema_url(&self) -> Option<&str>;
+    fn min_read_version(&self) -> u64;
+    fn image(&self) -> &ImageModel;
+    fn mask(&self) -> &MaskModel;
+    fn variance(&self) -> &ImageModel;
+    fn sky_projection(&self) -> Option<&SkyProjectionModel>;
+}
+impl MaskedImageTree for MaskedImageModel { .. }
+
+// in lsst-images-rs
+pub struct VisitImageModel { /* stamp */ pub image: ImageModel, pub mask: MaskModel, pub variance: ImageModel,
+                             pub sky_projection: SkyProjectionModel, pub psf: PsfModel, pub obs_info: ObsInfoModel, .. }
+impl tadpl::MaskedImageTree for VisitImageModel { .. }
+pub struct VisitImage { pub masked_image: tadpl::MaskedImage, pub psf: Psf, pub obs_info: ObsInfo, .. }
+impl AsRef<tadpl::MaskedImage> for VisitImage { .. }
+pub struct DifferenceImage { pub visit_image: VisitImage, pub kernel: Option<Kernel>, .. }
+```
+
+- `VisitImage::read` opens the archive with `tadpl::open_archive`, parses its own model from `archive.tree()`, checks its own stamp with the public `tadpl` version check, builds the core with `MaskedImage::from_model(&model, &*archive)`, and reads its own components through the same archive.
+- The product model re-declares the core fields, as the Python model does, rather than embedding `MaskedImageModel` with `#[serde(flatten)]`: the `typify` spike showed flattened fields misread silently.
+- `tadpl` never names a product crate, and a product crate needs nothing from `tadpl` beyond its public API: the archive trait, the models, the version check, and the `from_model` constructors.
+  A test in this crate builds a stand-in `VisitImage` from the public API alone, to keep that true.
+- `lsst-images-rs` registers nothing at run time; a caller who wants a `VisitImage` asks for one.
+  A caller who does not know the product uses `tadpl::MaskedImage`, which reads the core of any product.
 
 ## Testing
 
 - **Serde layer.**
-  Deserialize the core of every committed fixture in `tests/data/schemas/`, including the `visit_image` `dp1`/`dp2` variants, `difference_image`, both `cell_coadd` variants, and the standalone `image`, `mask`, `transform`, `sky_projection` and `camera_frame_set` fixtures.
+  Deserialize the core of every committed fixture in `tadpl/tests/data/schemas/` and `images/tests/data/schemas/`.
+  These include the `visit_image` `dp1`/`dp2` variants, `difference_image`, the `cell_coadd` variants and `masked_image`, and the standalone `image`, `mask`, `transform`, `sky_projection` and `camera_frame_set` fixtures.
   Their AST strings are minified dummies, which is fine for parsing.
+- **JSON layer.**
+  Every product JSON fixture opens through `MaskedImage::from_bytes` with the JSON backend, and matches the reference values Python reads from the FITS file written from it.
 - **FITS layer.**
   Real data-release files are proprietary and cannot go into CI.
-  CI uses minified real files instead, made the same way as the JSON fixtures with `lsst-images-admin minify` (`python/lsst/images/tests/_minify_for_fixtures.py`), which subsets a real visit image, difference image or cell coadd and can write FITS.
+  CI uses minified real files instead, made the same way as the JSON fixtures with `tadpl-admin minify`, which can write FITS.
+  Its driver (`tadpl/python/tadpl/tests/_minify_for_fixtures.py`) reads the file and calls the minifier registered for the file's schema in the `tadpl.minifiers` entry-point group.
+  The minifiers for visit images, difference images and cell coadds are in `images/python/lsst/images/tests/_minify_for_fixtures.py`.
   Compare pixel values and mask plane membership to what Python reads from the same file.
 - **AST layer.**
-  The minifier replaces a visit or difference image's projection with an affine `PolyMap` by default (`linearize_projection=True`), which would leave the real TAN-SIP FrameSet untested.
-  A prerequisite is a small change to `lsst/images`: expose `linearize_projection=False` as a `minify` command-line option, so that the FITS fixtures keep the real FrameSet (about 100 KB, acceptable in a FITS fixture).
+  The `lsst.images` minifiers replace a visit or difference image's projection with an affine `PolyMap` by default (`linearize_projection=True`), which would leave the real TAN-SIP FrameSet untested.
+  The `tadpl-admin minify` driver calls a minifier with the object alone, so there is no way to ask for the real projection.
+  A prerequisite is a change to the Python packages, so that the FITS fixtures keep the real FrameSet (about 100 KB, acceptable in a FITS fixture).
+  The affine fit uses only `tadpl` and AST, so it moves to `tadpl` as a public `SkyProjection.linear_approx(bbox, tol)`.
+  `tadpl-admin minify` gains `--keep-projection`, which passes `linearize_projection=False` to minifiers that accept it.
+  The `lsst.images` minifiers keep installing the fitted projection, because that needs each product rebuilt from its components.
   Cell coadd fixtures already keep their real FrameSet.
   Reference coordinates come from Python on the same minified files: pixel to sky at the corners, the center and a coarse grid, plus the round trip.
   Agreement to better than 1 milliarcsecond (about 0.005 pixel) is the proposed tolerance.
@@ -309,11 +465,33 @@ impl SkyProjection {
 
 ## Future directions
 
-Neither of these is part of the first build, but the first build should not close them off.
+None of these is part of the first build, but the first build should not close them off.
+
+### A declared `tadpl` base model
+
+A file could say which `tadpl` model its top-level tree extends, so that a reader that does not know the product still knows what it can read.
+Python knows this from the class hierarchy: `VisitImageSerializationModel` and `DifferenceImageSerializationModel` both have `MaskedImageSerializationModel` as their nearest `tadpl` ancestor.
+
+The proposal under discussion (2026-12-16) is a FITS primary-header keyword `TADPLMDL` holding the full schema URL of that `tadpl` model, beside `DATAMODL`, for example `TADPLMDL = 'https://images.lsst.io/schemas/masked_image-1.0.0'` in a visit image.
+For a `tadpl` model itself, `TADPLMDL` would equal `DATAMODL`, so that readers have one place to look.
+It would let Python `tadpl` read the core of a visit image without `lsst.images` installed, and would let this crate and header-scanning tools such as Firefly and Aladin Lite know what a file is without fetching its schema.
+
+Points to settle before it is adopted:
+
+- The URL gives the base's `schema_version` but not a `min_read_version`, and the versioning rule gates on `min_read_version` alone.
+  A file's top-level `min_read_version` belongs to the product (for example `visit_image`), so it cannot stand in.
+  Without a base `min_read_version`, a reader can only refuse a base whose major is newer than its own, which also refuses files that a newer major left readable.
+  A second keyword, or a value in the tree, would carry it, and would let a product block base-type readers after a change that breaks reading its core, closing the residual risks in Versioning.
+- JSON and NDF archives have no FITS header, so the tree needs the same information, which `TADPLMDL` would mirror, as `DATAMODL` mirrors the tree's `schema_url`.
+- In Python, reading a product tree as `MaskedImageSerializationModel` works for the extra keys (pydantic ignores them by default), but `_check_and_normalize_schema_version` and `_migrate_from_older_major` (`tadpl/python/tadpl/serialization/_common.py`) would apply the product's top-level `schema_version` and `min_read_version` to `masked_image`.
+  The fallback has to give them the base's stamp instead.
+
+This needs a change in the Python `tadpl` writers, and is recorded with the plan's issues for upstreaming.
+When files carry it, this crate checks the declared base first and falls back to the node checks for older files.
 
 ### Models generated from the JSON schemas
 
-The frozen schemas in `schemas/` could later be turned into Rust serde types, one module per frozen version, covering every field of every product (PSF, `obs_info`, summary statistics and so on).
+The frozen schemas in `tadpl/schemas/` (core) and `images/schemas/` (products) could later be turned into Rust serde types, one module per frozen version, covering every field of every product (PSF, `obs_info`, summary statistics and so on).
 The generated types would describe structure only; behavior such as mask bit handling and AST composition stays hand-written.
 
 What the first build does to keep this open: the hand-written core serde types match the corresponding schema definitions field for field, so a generator can substitute them for its own versions of those definitions (`typify`, for example, supports replacing a named definition with an existing type).
@@ -341,11 +519,11 @@ Conclusion: generation with `typify` is viable for the periphery of each product
 The unions that broke include core types (image `data`, frames) that the first build hand-writes anyway, which supports the substitution approach above.
 Because a broken union can parse silently, tests of generated types must deserialize each fixture, serialize it again and compare it with the original JSON; checking that a fixture parses is not enough.
 Two changes on the Python side would make generation easier: strict-JSON schemas, and discriminators (or other exclusivity markers) on the plain unions.
-The fallback remains a Rust emitter in the `lsst-images-admin schemas` tooling of `lsst/images`.
+The fallback remains a Rust emitter in the `tadpl-admin schemas` tooling of `tadpl`.
 
 ### Schema migrations
 
-Python handles a breaking change to a schema with a migration: a function from the raw JSON tree at one major to the next, registered by `(schema name, from major)`, chained across larger gaps, and run before validation (`python/lsst/images/serialization/_migrations.py`).
+Python handles a breaking change to a schema with a migration: a function from the raw JSON tree at one major to the next, registered by `(schema name, from major)`, chained across larger gaps, and run before validation (`tadpl/python/tadpl/serialization/_migrations.py`).
 Additive changes need no migration.
 
 The Rust equivalent mirrors that: a registry of `serde_json::Value → serde_json::Value` functions keyed the same way, applied per node (each node carries its own stamp) before typed deserialization.
@@ -362,10 +540,15 @@ The committed fixtures give a cross-language check: migrating an older-version f
 
 ## Risks and unknowns
 
-- `fitsrs` PR #48 is not yet merged.
+- `fitsrs` master (127bdd1, 2026-12-12) decodes the quantized `IMAGE` and `VARIANCE` planes of DP2 visit images wrongly, with errors as large as the pixel values ([issue #49](https://github.com/cds-astro/fitsrs/issues/49)).
+  It needs three fixes: the dither-seed fix in [PR #52](https://github.com/cds-astro/fitsrs/pull/52), de-quantization in `f64`, and decoding the `SUBTRACTIVE_DITHER_2` zero marker to exactly `0.0`.
+  On 2026-12-16, with all three applied and a fused multiply-add for `ZSCALE`/`ZZERO`, fitsrs matched astropy bit for bit on a DP2 visit image.
+  Without the fused multiply-add, the differences were at most two f32 ULPs, and below 2.4e-7 for values under 1 (`ZSCALE` about 1.45).
+  The `f64`, zero-marker and fused multiply-add changes were proposed as patches on top of PR #52 in [a comment on issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) (2026-12-17).
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
-- Data-release files may use quantized or dithered compression.
-  This is not treated as a planning risk: CDS are actively fixing `fitsrs` for LSST files, so decompression problems are reported upstream rather than worked around in `tadpl`.
+- Data-release files use quantized, dithered compression (see the Images section), so the `fitsrs` fixes above are needed to read real images.
+  Decompression problems are still reported and fixed upstream rather than worked around in `tadpl`.
 - The `starlink-ast` port has not yet been exercised on the mapping types in real data-release FrameSets.
-- The Python package split may move the schema URLs and rename schemas.
+- Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
+  The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.
