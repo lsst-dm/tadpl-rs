@@ -30,6 +30,47 @@ pub enum NumberType {
     Float64,
 }
 
+impl NumberType {
+    /// Whether the type is a signed or unsigned integer, as Python's `is_integer` decides;
+    /// `bool` is not.
+    pub fn is_integer(self) -> bool {
+        matches!(self.kind(), 'i' | 'u')
+    }
+
+    /// The numpy kind character of the type.
+    pub(crate) fn kind(self) -> char {
+        match self {
+            NumberType::Bool => 'b',
+            NumberType::Uint8 | NumberType::Uint16 | NumberType::Uint32 | NumberType::Uint64 => 'u',
+            NumberType::Int8 | NumberType::Int16 | NumberType::Int32 | NumberType::Int64 => 'i',
+            NumberType::Float32 | NumberType::Float64 => 'f',
+        }
+    }
+
+    /// The type's name as the tree writes it, such as `uint8`.
+    pub fn name(self) -> &'static str {
+        match self {
+            NumberType::Bool => "bool",
+            NumberType::Uint8 => "uint8",
+            NumberType::Uint16 => "uint16",
+            NumberType::Uint32 => "uint32",
+            NumberType::Uint64 => "uint64",
+            NumberType::Int8 => "int8",
+            NumberType::Int16 => "int16",
+            NumberType::Int32 => "int32",
+            NumberType::Int64 => "int64",
+            NumberType::Float32 => "float32",
+            NumberType::Float64 => "float64",
+        }
+    }
+}
+
+impl std::fmt::Display for NumberType {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.name())
+    }
+}
+
 /// Where an array's bytes live: a name within the archive or an ASDF block number.
 #[derive(Clone, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -77,6 +118,24 @@ pub struct InlineArray {
     pub datatype: NumberType,
 }
 
+impl InlineArray {
+    /// The array's shape, read from the first element at each level of nesting,
+    /// as Python's `InlineArrayModel.shape` reads it.
+    ///
+    /// An empty list contributes a zero and ends the shape.
+    pub fn shape(&self) -> Vec<usize> {
+        let mut shape = Vec::new();
+        let mut level = self.data.as_slice();
+        loop {
+            shape.push(level.len());
+            match level.first() {
+                Some(Nested::List(inner)) => level = inner,
+                _ => return shape,
+            }
+        }
+    }
+}
+
 /// Image data: an array, possibly with a unit.
 ///
 /// Variant order is the order serde tries them.
@@ -112,4 +171,14 @@ pub enum PlainArray {
     Reference(ArrayReference),
     /// Inline array.
     Inline(InlineArray),
+}
+
+impl PlainArray {
+    /// The array's shape: the declared shape of a reference or the nesting of inline values.
+    pub fn shape(&self) -> Vec<usize> {
+        match self {
+            PlainArray::Reference(reference) => reference.shape.clone(),
+            PlainArray::Inline(inline) => inline.shape(),
+        }
+    }
 }

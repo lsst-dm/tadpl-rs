@@ -123,15 +123,7 @@ pub fn open_archive(bytes: &[u8]) -> Result<Box<dyn InputArchive + '_>> {
 /// The array may have any rank but must be rectangular.
 /// Only `uint8`, `int16`, `int32`, `float32` and `float64` are supported.
 pub(crate) fn decode_inline(array: &InlineArray) -> Result<NdArray> {
-    let mut shape = Vec::new();
-    let mut level = array.data.as_slice();
-    loop {
-        shape.push(level.len());
-        match level.first() {
-            Some(Nested::List(inner)) => level = inner,
-            _ => break,
-        }
-    }
+    let shape = array.shape();
     let mut flat = Vec::new();
     for item in &array.data {
         flatten(item, &shape[1..], &mut flat)?;

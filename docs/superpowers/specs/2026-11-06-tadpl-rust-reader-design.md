@@ -319,10 +319,23 @@ impl MaskedImage {
 }
 
 pub struct Image { /* pixels, unit: Option<String>, bbox: Bbox */ }  // array(), unit(), bbox()
-pub struct Mask  { /* packed planes, schema: MaskSchema, bbox: Bbox */ }
+pub struct Mask  { /* array: MaskArray, schema: MaskSchema, bbox: Bbox */ }
 impl Mask {
     pub fn planes(&self) -> &[Option<MaskPlane>];        // name + description, in order
     pub fn get(&self, name: &str) -> Option<Array2<bool>>;
+    pub fn array(&self) -> &MaskArray;                    // (ny, nx, mask_size) in the schema's dtype
+    pub fn schema(&self) -> &MaskSchema;
+}
+
+// Python's in-memory layout: one enum variant per integer dtype the file may declare.
+pub enum MaskArray { U8(Array3<u8>), U16(..), U32(..), U64(..), I8(..), I16(..), I32(..), I64(..) }
+pub struct MaskSchema { /* planes, dtype */ }
+impl MaskSchema {
+    pub fn new(planes: Vec<Option<MaskPlane>>, dtype: NumberType) -> Result<MaskSchema>;  // dtype must be an integer
+    pub fn bits_per_element(dtype: NumberType) -> Result<usize>;  // 8 for uint8, 31 for int32
+    pub fn mask_size(&self) -> usize;
+    pub fn bit(&self, name: &str) -> Option<MaskPlaneBit>;   // element index and bit value
+    pub fn split(&self, dtype: NumberType) -> Result<Vec<MaskSchema>>;
 }
 
 pub struct SkyProjection { /* composed AST mapping, frames */ }
@@ -404,7 +417,8 @@ A writer would mirror Python's `OutputArchive` (`tadpl/python/tadpl/serializatio
 What the first build does so that this stays easy:
 
 - The in-memory types hold only format-independent data: pixels as `ndarray` arrays, units as strings, the bounding box, the mask in Python's in-memory layout with its plane schema.
-  The 31-plane `int32` chunking belongs to the serialized mask model, not the in-memory `Mask`: it is undone when the model is read (`unpack_chunks`), and a writer adds the reverse, as Python's `MaskSchema.split` does.
+  The mask array keeps the integer `dtype` the file declares, so a file written from an `int32` mask reads back as a `(ny, nx, 1)` `int32` array with plane 30 at bit 30, exactly as Python reads it.
+  The 31-plane `int32` chunking belongs to the serialized mask model, not the in-memory `Mask`: it is undone when the model is read, by ORing each chunk's planes into the in-memory array as Python's `Mask.update` does, and a writer adds the reverse, as Python's `MaskSchema.split` does.
   Tile compression and other FITS details stay inside the FITS backend.
 - The serde models derive `Serialize` as well as `Deserialize`, and the core node models hold every field Python writes for those nodes, including the `ArchiveTree` base fields (`schema_version`, `metadata` and the others in `tadpl/python/tadpl/serialization/_common.py`), `byteorder`, and the transform `bounds`.
   A field the crate does not interpret, such as `bounds` (a union of boxes, cell-grid bounds, regions and intersections in `tadpl/python/tadpl/_concrete_bounds.py`), is kept as an `Opaque` value: a lossless, `NaN`-tolerant JSON value that preserves key order.

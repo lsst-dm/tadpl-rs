@@ -14,7 +14,7 @@ pub use archive::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource,
 pub use error::{Error, Result};
 pub use geom::{Bbox, Interval};
 pub use image::{Image, ImageArray};
-pub use mask::{Mask, MaskPlane, MaskSchema};
+pub use mask::{Mask, MaskArray, MaskPlane, MaskPlaneBit, MaskSchema};
 pub use masked_image::MaskedImage;
 pub use model::MaskedImageTree;
 pub use projection::{SkyProjection, Transform};
