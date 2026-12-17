@@ -1,0 +1,8 @@
+# Cargo aliases for common developer commands, matching what CI runs
+# (see .github/workflows/ci.yml).
+[alias]
+# `[lints.clippy] all = "deny"` makes this as strict as CI.
+lint = "clippy --all-targets"
+
+# Format check without rewriting files.
+fmt-check = "fmt --all -- --check"

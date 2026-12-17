@@ -1,0 +1,35 @@
+[package]
+name = "tadpl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "BSD-3-Clause"
+description = "Read-only, wasm-compatible reader for image files written by the Python tadpl package"
+
+[features]
+default = ["fits", "json"]
+fits = ["dep:fitsrs"]
+json = []
+
+[dependencies]
+# fitsrs master decodes quantized floating-point tiles wrongly (fitsrs
+# issue #49), so this pins a clone carrying PR #52 and the issue #49 fixes.
+fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "fd67ba5523a97403263beb548562e8d1d6c17432", optional = true }
+json5 = "1.3.8"
+ndarray = "0.17.2"
+serde = { version = "1.0.230", features = ["derive"] }
+starlink-ast = { git = "https://github.com/Starlink/starlink-ast-rs", version = "0.1.0" }
+thiserror = "2.0.21"
+
+# Warnings are errors so a plain `cargo build` is as strict as CI.
+[lints.rust]
+warnings = "deny"
+
+# Clippy's default lint groups are denied; `pedantic` stays at its default.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# Rustdoc's lint group is denied so a plain `cargo doc` fails locally on
+# broken intra-doc links rather than only in CI.
+[lints.rustdoc]
+all = { level = "deny", priority = -1 }

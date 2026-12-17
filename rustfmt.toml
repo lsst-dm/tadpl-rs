@@ -1,0 +1,4 @@
+# Lock the edition so rustfmt run directly on individual files (without
+# cargo) parses the source the same way as `cargo fmt`; it would otherwise
+# default to edition 2015.
+edition = "2024"
