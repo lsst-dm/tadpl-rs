@@ -65,9 +65,12 @@ pub fn parse_schema_url(url: &str) -> Result<SchemaId> {
 
 /// A JSON value the crate keeps without interpreting.
 ///
-/// It is lossless, tolerates `NaN` and `Infinity`, and preserves key order.
+/// It keeps every token as parsed: `NaN` and `Infinity`, integers versus
+/// floats, and key order.
 /// `serde_json::Value` cannot be used because it turns `NaN` into null.
 /// Floats compare bitwise, so a value containing `NaN` equals itself.
+/// Text written with `json5::to_string` prints an integral float such as
+/// `1.0` without a fractional part, so it reads back as an integer.
 #[derive(Clone, Debug)]
 pub enum Opaque {
     /// JSON null.

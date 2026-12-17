@@ -51,7 +51,7 @@ fn pointer_forms_parse_to_their_variants() {
 
 #[test]
 fn opaque_keeps_nan_order_and_integers() {
-    let text = r#"{"b": NaN, "a": [1, -2, 2.5, 18446744073709551615]}"#;
+    let text = r#"{"b": NaN, "a": [1, -2, 2.5, 18446744073709551615, 1.0]}"#;
     let value: Opaque = parse_tree(text).unwrap();
     let Opaque::Object(ref entries) = value else {
         panic!("not an object: {value:?}");
@@ -66,9 +66,20 @@ fn opaque_keeps_nan_order_and_integers() {
     assert_eq!(items[1], Opaque::Int(-2));
     assert_eq!(items[2], Opaque::Float(2.5));
     assert_eq!(items[3], Opaque::UInt(u64::MAX));
+    assert_eq!(items[4], Opaque::Float(1.0));
+    // json5 writes an integral float without a fractional part, so it reads
+    // back as an integer; everything else is unchanged.
     let written = json5::to_string(&value).unwrap();
     let again: Opaque = parse_tree(&written).unwrap();
-    assert_eq!(again, value);
+    let Opaque::Object(ref again_entries) = again else {
+        panic!("not an object: {again:?}");
+    };
+    let Opaque::Array(ref again_items) = again_entries[1].1 else {
+        panic!("not an array");
+    };
+    assert_eq!(again_entries[0], entries[0]);
+    assert_eq!(again_items[..4], items[..4]);
+    assert_eq!(again_items[4], Opaque::Int(1));
 }
 
 #[test]
