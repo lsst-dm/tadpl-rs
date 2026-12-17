@@ -24,6 +24,7 @@ from tadpl.fits import (
     FitsQuantizationOptions,
 )
 from tadpl.serialization import read_archive
+from tadpl.tests._minify_for_fixtures import minify
 
 TADPL_SCHEMAS = ("masked_image", "image", "mask", "sky_projection", "transform")
 IMAGES_SCHEMAS = ("visit_image", "difference_image", "cell_coadd", "camera_frame_set")
@@ -222,10 +223,6 @@ def read_tree_json(path: Path) -> dict:
 
 def make_real(real: Path, fits_dir: Path, reference_dir: Path) -> Path:
     """Minify a real FITS file into a fixture and write its reference."""
-    # Imported here because the module only ships with the test extras of
-    # tadpl and is needed only for this option.
-    from tadpl.tests._minify_for_fixtures import minify
-
     path = fits_dir / f"real-{real.stem}.fits"
     path.unlink(missing_ok=True)
     minify(real, path, linearize_projection=False)
