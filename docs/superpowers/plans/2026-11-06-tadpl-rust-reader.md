@@ -50,7 +50,9 @@ Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtu
   `ZZERO` is about 2^31 × `ZSCALE`, so half an f64 ULP of it is about 2.4e-7 × `ZSCALE`, which bounds the difference for values near zero.
 - Sky-coordinate tolerance against Python: 1 milliarcsecond = `4.848_136_811_095_36e-9` rad; inverse (sky to pixel) tolerance 0.005 pixel.
 - Pixel output of `pixel_to_sky` is ICRS radians with RA wrapped into `[0, 2π)` (`rem_euclid(TAU)`), Dec unchanged.
-- Rust toolchain: Homebrew `cargo` is on `PATH`; the wasm target lives in rustup's `stable` toolchain, so wasm builds use `rustup run stable cargo …`.
+- Rust toolchain: the shell's LSST conda environment supplies `cargo` and `rustc` (and exports `RUSTC`, `CARGO`, `RUSTUP_HOME`, `CARGO_BUILD_TARGET` and `CARGO_BUILD_RUSTFLAGS`); native builds, tests and the hooks use it.
+  It has no wasm32 standard library, so wasm builds use rustup's `stable` toolchain in a cleaned environment:
+  `env -u RUSTC -u CARGO -u CARGO_BUILD_TARGET -u CARGO_BUILD_RUSTFLAGS -u CARGO_CONFIG -u RUSTUP_HOME -u CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER CARGO_HOME=$HOME/.cargo PATH=/opt/homebrew/opt/rustup/bin:/usr/bin:/bin rustup run stable cargo build --lib --target wasm32-unknown-unknown`.
 - Python scripts run in the EUPS stack environment with both checkouts set up: `tadpl` first, then `lsst/images` with `setup -k` so that it keeps that `tadpl` (its table file requires `tadpl`; see the `lsst-eups` skill).
 
 ## Review Focus
