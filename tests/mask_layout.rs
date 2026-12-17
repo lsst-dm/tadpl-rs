@@ -101,6 +101,18 @@ const LAYOUTS: &[Layout] = &[
         &[3870, 0, 0],
         DIFF_BITS,
     ),
+    uint8(
+        "masked_image-1.0.0-float64-lossy.fits",
+        (16, 16, 2),
+        &[10009, 0],
+        DP2_BITS,
+    ),
+    uint8(
+        "masked_image-1.0.0-float64.fits",
+        (16, 16, 2),
+        &[10009, 0],
+        DP2_BITS,
+    ),
     Layout {
         file: "masked_image-1.0.0-high-bits.fits",
         shape: (4, 4, 1),

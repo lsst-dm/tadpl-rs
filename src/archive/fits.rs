@@ -294,10 +294,7 @@ impl<'a> FitsArchive<'a> {
                     TiledPixels::I16(it) => Ok(NdArray::I16(array(shape, place_pixels(it, len)?)?)),
                     TiledPixels::I32(it) => Ok(NdArray::I32(array(shape, place_pixels(it, len)?)?)),
                     TiledPixels::F32(it) => Ok(NdArray::F32(array(shape, place_pixels(it, len)?)?)),
-                    // fitsrs yields single-precision values for float64 tiles.
-                    TiledPixels::F64(_) => {
-                        Err(Error::Unsupported("tile-compressed float64 images".into()))
-                    }
+                    TiledPixels::F64(it) => Ok(NdArray::F64(array(shape, place_pixels(it, len)?)?)),
                 }
             }
             _ => Err(Error::Invalid(format!("{extname} is not an image HDU"))),
@@ -579,14 +576,52 @@ mod tests {
         }
     }
 
-    fn assert_bitwise_eq(actual: &ndarray::ArrayD<f32>, expected: &[Vec<f64>], what: &str) {
+    fn f64_image(archive: &FitsArchive, extname: &str) -> ndarray::ArrayD<f64> {
+        match archive.read_image(extname, 1).unwrap() {
+            NdArray::F64(a) => a,
+            other => panic!("{extname} is not F64: {other:?}"),
+        }
+    }
+
+    /// Assert decoded values equal the reference bit for bit, treating all NaNs as equal.
+    ///
+    /// Values are compared as `f64`, to which `f32` widens exactly.
+    fn assert_bitwise_eq<T: Copy + Into<f64>>(
+        actual: &ndarray::ArrayD<T>,
+        expected: &[Vec<f64>],
+        what: &str,
+    ) {
         assert_eq!(actual.shape(), [expected.len(), expected[0].len()]);
         for ((y, x), &got) in actual.indexed_iter().map(|(ix, v)| ((ix[0], ix[1]), v)) {
-            let want = expected[y][x] as f32;
+            let (got, want): (f64, f64) = (got.into(), expected[y][x]);
             assert!(
                 got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
                 "{what}[{y}][{x}]: got {got}, want {want}"
             );
+        }
+    }
+
+    /// Assert decoded values of a quantized plane are within the quantization step of the
+    /// reference.
+    ///
+    /// Exact zeros are blank pixels and must stay exact.
+    fn assert_quantized_close<T: Copy + Into<f64>>(
+        actual: &ndarray::ArrayD<T>,
+        plane: &RefPlane,
+        what: &str,
+    ) {
+        let tolerance = plane.zscale_max.unwrap() * LOSSY_TOLERANCE_STEPS;
+        assert_eq!(actual.shape(), [plane.values.len(), plane.values[0].len()]);
+        for ((y, x), &got) in actual.indexed_iter().map(|(ix, v)| ((ix[0], ix[1]), v)) {
+            let (got, want): (f64, f64) = (got.into(), plane.values[y][x]);
+            if want == 0.0 {
+                assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{what}[{y}][{x}]");
+            } else {
+                assert!(
+                    (got - want).abs() <= tolerance,
+                    "{what}[{y}][{x}]: got {got}, want {want}"
+                );
+            }
         }
     }
 
@@ -691,20 +726,47 @@ mod tests {
         let archive = FitsArchive::open(&bytes).unwrap();
         let expected = reference(stem);
         for (name, plane) in [("IMAGE", &expected.image), ("VARIANCE", &expected.variance)] {
-            let tolerance = plane.zscale_max.unwrap() * LOSSY_TOLERANCE_STEPS;
-            let actual = f32_image(&archive, name);
-            assert_eq!(actual.shape(), [plane.values.len(), plane.values[0].len()]);
-            for ((y, x), &got) in actual.indexed_iter().map(|(ix, v)| ((ix[0], ix[1]), v)) {
-                let want = plane.values[y][x];
-                if want == 0.0 {
-                    assert_eq!(got.to_bits(), 0.0f32.to_bits(), "{name}[{y}][{x}]");
-                } else {
-                    assert!(
-                        (f64::from(got) - want).abs() <= tolerance,
-                        "{name}[{y}][{x}]: got {got}, want {want}"
-                    );
-                }
-            }
+            assert_quantized_close(&f32_image(&archive, name), plane, name);
+        }
+    }
+
+    #[test]
+    fn float64_tiles_read_at_double_precision() {
+        let stem = "masked_image-1.0.0-float64";
+        let bytes = fixture(&format!("{stem}.fits"));
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let expected = reference(stem);
+        for (name, plane) in [("IMAGE", &expected.image), ("VARIANCE", &expected.variance)] {
+            assert!(
+                plane
+                    .values
+                    .iter()
+                    .flatten()
+                    .any(|&v| f64::from(v as f32) != v),
+                "{name}: every reference value is exact in f32"
+            );
+            assert_bitwise_eq(&f64_image(&archive, name), &plane.values, name);
+        }
+    }
+
+    #[test]
+    fn quantized_float64_tiles_agree_within_the_quantization_step() {
+        let stem = "masked_image-1.0.0-float64-lossy";
+        let bytes = fixture(&format!("{stem}.fits"));
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let expected = reference(stem);
+        // Rounding the variance to f32 moves some values by more than the tolerance.
+        let variance = &expected.variance;
+        let tolerance = variance.zscale_max.unwrap() * LOSSY_TOLERANCE_STEPS;
+        assert!(
+            variance
+                .values
+                .iter()
+                .flatten()
+                .any(|&v| (f64::from(v as f32) - v).abs() > tolerance)
+        );
+        for (name, plane) in [("IMAGE", &expected.image), ("VARIANCE", variance)] {
+            assert_quantized_close(&f64_image(&archive, name), plane, name);
         }
     }
 

@@ -40,6 +40,8 @@ pub struct RefDataModel {
 #[derive(Deserialize)]
 pub struct RefPlane {
     pub unit: Option<String>,
+    /// NumPy's name for the element type, `float32` or `float64`.
+    pub dtype: String,
     pub values: Vec<Vec<f64>>,
     pub zscale_max: Option<f64>,
 }
@@ -102,8 +104,9 @@ pub fn references() -> Vec<Reference> {
 }
 
 /// Assert a decoded value is bitwise equal to the reference, treating all NaNs as equal.
-pub fn assert_f32_bits_eq(got: f32, want: f64, what: &str) {
-    let want = want as f32;
+///
+/// `got` is the decoded value widened to `f64`, which is exact for `f32`.
+pub fn assert_bits_eq(got: f64, want: f64, what: &str) {
     assert!(
         got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
         "{what}: got {got}, want {want}"
@@ -113,12 +116,12 @@ pub fn assert_f32_bits_eq(got: f32, want: f64, what: &str) {
 /// Assert a decoded value of a quantized plane is within `tolerance` of the reference.
 ///
 /// Exact zeros are blank pixels and must stay exact.
-pub fn assert_f32_quantized_close(got: f32, want: f64, tolerance: f64, what: &str) {
+pub fn assert_quantized_close(got: f64, want: f64, tolerance: f64, what: &str) {
     if want == 0.0 {
-        assert_eq!(got.to_bits(), 0.0f32.to_bits(), "{what}");
+        assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{what}");
     } else {
         assert!(
-            (f64::from(got) - want).abs() <= tolerance,
+            (got - want).abs() <= tolerance,
             "{what}: got {got}, want {want}"
         );
     }
@@ -134,20 +137,23 @@ pub fn assert_angles_close(ra: f64, dec: f64, want_ra: f64, want_dec: f64, toler
     );
 }
 
-fn check_plane(image: &Image, plane: &RefPlane, lossy: bool, what: &str) {
+/// Check a plane against its reference: bit for bit, or within the quantization step of a
+/// quantized plane.
+fn check_plane(image: &Image, plane: &RefPlane, what: &str) {
     assert_eq!(image.unit(), plane.unit.as_deref(), "{what} unit");
-    let ImageArray::F32(array) = image.array() else {
-        panic!("{what} is not float32");
+    let values = match (image.array(), plane.dtype.as_str()) {
+        (ImageArray::F32(array), "float32") => array.mapv(f64::from),
+        (ImageArray::F64(array), "float64") => array.clone(),
+        (_, dtype) => panic!("{what} is not {dtype}"),
     };
-    assert_eq!(array.dim(), (plane.values.len(), plane.values[0].len()));
+    assert_eq!(values.dim(), (plane.values.len(), plane.values[0].len()));
     let tolerance = plane.zscale_max.map(|m| m * LOSSY_TOLERANCE_STEPS);
-    for ((y, x), &got) in array.indexed_iter() {
+    for ((y, x), &got) in values.indexed_iter() {
         let want = plane.values[y][x];
         let at = format!("{what}[{y}][{x}]");
-        if lossy {
-            assert_f32_quantized_close(got, want, tolerance.unwrap(), &at);
-        } else {
-            assert_f32_bits_eq(got, want, &at);
+        match tolerance {
+            Some(tolerance) => assert_quantized_close(got, want, tolerance, &at),
+            None => assert_bits_eq(got, want, &at),
         }
     }
 }
@@ -157,7 +163,6 @@ fn check_plane(image: &Image, plane: &RefPlane, lossy: bool, what: &str) {
 /// `expected_version` is the data-model version the file is expected to declare.
 pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected_version: &str) {
     let name = &reference.fits;
-    let lossy = reference.image.zscale_max.is_some();
     assert_eq!(mi.data_model().name, reference.data_model.name, "{name}");
     assert_eq!(mi.data_model().version, expected_version, "{name}");
 
@@ -177,16 +182,10 @@ pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected
         assert_eq!(got, expected, "{name} {what} bbox");
     }
 
-    check_plane(
-        mi.image(),
-        &reference.image,
-        lossy,
-        &format!("{name} image"),
-    );
+    check_plane(mi.image(), &reference.image, &format!("{name} image"));
     check_plane(
         mi.variance(),
         &reference.variance,
-        lossy,
         &format!("{name} variance"),
     );
 

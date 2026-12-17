@@ -23,7 +23,7 @@ from tadpl.fits import (
     FitsDitherAlgorithm,
     FitsQuantizationOptions,
 )
-from tadpl import Mask, MaskPlane, MaskSchema
+from tadpl import Image, Mask, MaskedImage, MaskedImageSerializationModel, MaskPlane, MaskSchema
 from tadpl.serialization import read_archive
 from tadpl.tests._minify_for_fixtures import minify
 
@@ -37,6 +37,13 @@ HIGH_BIT_PLANE_COUNT = 31
 _SCHEMA_URL = re.compile(r"/(?P<name>[a-z_]+)-(?P<version>\d+\.\d+\.\d+)$")
 _DATE_CARD = re.compile(rb"(DATE    = ')\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}(')")
 _FIXED_DATE = b"\\g<1>2000-01-01T00:00:00.000\\g<2>"
+LOSSY = FitsCompressionOptions(
+    algorithm=FitsCompressionAlgorithm.RICE_1,
+    quantization=FitsQuantizationOptions(
+        dither=FitsDitherAlgorithm.SUBTRACTIVE_DITHER_2, level=16.0, seed=1226
+    ),
+)
+"""Quantized compression of the lossy fixtures, with a fixed dither seed."""
 
 
 def copy_json(repo: Path, schemas: tuple[str, ...], out_dir: Path) -> int:
@@ -191,19 +198,53 @@ def make_variants(source: Path, fits_dir: Path, reference_dir: Path) -> list[Pat
 
     emit("nan", prepare=add_nans)
 
-    lossy = FitsCompressionOptions(
-        algorithm=FitsCompressionAlgorithm.RICE_1,
-        quantization=FitsQuantizationOptions(
-            dither=FitsDitherAlgorithm.SUBTRACTIVE_DITHER_2, level=16.0, seed=1226
-        ),
-    )
-
     def add_zeros(obj) -> None:
         obj.image.array[0, :4] = 0.0
 
-    path = emit("lossy", {"image": lossy, "variance": lossy}, prepare=add_zeros, from_file=True)
+    path = emit("lossy", {"image": LOSSY, "variance": LOSSY}, prepare=add_zeros, from_file=True)
     with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
         assert hdul["IMAGE"].header["ZQUANTIZ"] == "SUBTRACTIVE_DITHER_2"
+    return written
+
+
+def make_float64(source: Path, fits_dir: Path, reference_dir: Path) -> list[Path]:
+    """Write a masked image whose image and variance planes are float64.
+
+    The planes hold the values of ``source`` divided by three, so that most of
+    them need double precision.  One file is compressed losslessly with the
+    default options and one is quantized with `LOSSY`; both references are
+    taken from the file as Python reads it back.
+    """
+    base = read_archive(source)
+
+    def to_float64(image: Image) -> Image:
+        return Image(image.array.astype(np.float64) / 3.0, bbox=image.bbox, unit=image.unit)
+
+    obj = MaskedImage(
+        to_float64(base.image),
+        mask=base.mask,
+        variance=to_float64(base.variance),
+        sky_projection=base.sky_projection,
+    )
+    for plane in (obj.image, obj.variance):
+        assert np.any(plane.array != plane.array.astype(np.float32))
+    stem = f"masked_image-{MaskedImageSerializationModel.SCHEMA_VERSION}-float64"
+    written = []
+    for suffix, options in (("", None), ("-lossy", LOSSY)):
+        path = fits_dir / f"{stem}{suffix}.fits"
+        compression_options = None if options is None else {"image": options, "variance": options}
+        tree = write_fits(obj, path, compression_options)
+        with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
+            for extname in ("IMAGE", "VARIANCE"):
+                header = hdul[extname].header
+                assert header["ZBITPIX"] == -64
+                assert ("ZSCALE" in hdul[extname].columns.names) == (options is not None)
+        reference = make_reference(read_archive(path), tree.model_dump(mode="json"), path.name)
+        if options is not None:
+            for name in ("image", "variance"):
+                reference[name]["zscale_max"] = read_zscale_max(path, name.upper())
+        write_reference(reference, reference_dir / f"{path.stem}.json")
+        written.append(path)
     return written
 
 
@@ -289,11 +330,9 @@ def main() -> None:
         make_product(source, fits_dir, reference_dir)
         for source in product_fixtures(args.tadpl_repo, args.images_repo)
     ]
-    variants = make_variants(
-        args.images_repo / "tests" / "data" / "schemas" / "visit_image" / f"{VARIANT_BASE}.json",
-        fits_dir,
-        reference_dir,
-    )
+    variant_base = args.images_repo / "tests" / "data" / "schemas" / "visit_image" / f"{VARIANT_BASE}.json"
+    variants = make_variants(variant_base, fits_dir, reference_dir)
+    variants.extend(make_float64(variant_base, fits_dir, reference_dir))
     variants.append(
         make_high_bit_mask(
             args.tadpl_repo / "tests" / "data" / "schemas" / "masked_image" / "masked_image-1.0.0.json",
