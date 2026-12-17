@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
 use crate::model::{
-    ArrayReference, InlineArray, Nested, NumberType, PlainArray, PointerModel, parse_tree,
+    ArrayModel, ArrayReference, InlineArray, Nested, NumberType, PointerModel, parse_tree,
 };
 
 /// Container format of an archive.
@@ -83,11 +83,16 @@ pub trait InputArchive {
     fn pointer(&self, pointer: &PointerModel) -> Result<TreeSource>;
     /// Read an array stored outside the tree.
     fn read_array(&self, reference: &ArrayReference) -> Result<NdArray>;
-    /// Read an array that is either stored outside the tree or written into it.
-    fn get_array(&self, array: &PlainArray) -> Result<NdArray> {
+    /// Read the array of an array node, as Python's `InputArchive.get_array` does.
+    ///
+    /// Every array the crate reads goes through this method.
+    /// The provided method decodes inline values and sends references to
+    /// [`InputArchive::read_array`]; a backend that refuses one kind, as Python's FITS
+    /// backend refuses inline arrays, overrides it.
+    fn get_array(&self, array: ArrayModel<'_>) -> Result<NdArray> {
         match array {
-            PlainArray::Inline(inline) => decode_inline(inline),
-            PlainArray::Reference(reference) => self.read_array(reference),
+            ArrayModel::Inline(inline) => decode_inline(inline),
+            ArrayModel::Reference(reference) => self.read_array(reference),
         }
     }
 }

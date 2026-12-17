@@ -176,9 +176,57 @@ pub enum PlainArray {
 impl PlainArray {
     /// The array's shape: the declared shape of a reference or the nesting of inline values.
     pub fn shape(&self) -> Vec<usize> {
+        self.as_array_model().shape()
+    }
+
+    /// The array, borrowed.
+    pub fn as_array_model(&self) -> ArrayModel<'_> {
         match self {
-            PlainArray::Reference(reference) => reference.shape.clone(),
-            PlainArray::Inline(inline) => inline.shape(),
+            PlainArray::Reference(reference) => ArrayModel::Reference(reference),
+            PlainArray::Inline(inline) => ArrayModel::Inline(inline),
+        }
+    }
+}
+
+impl ArrayData {
+    /// The array without its unit, borrowed.
+    pub fn array(&self) -> ArrayModel<'_> {
+        match self {
+            ArrayData::ReferenceQuantity { value, .. } | ArrayData::Reference(value) => {
+                ArrayModel::Reference(value)
+            }
+            ArrayData::InlineQuantity { value, .. } | ArrayData::Inline(value) => {
+                ArrayModel::Inline(value)
+            }
+        }
+    }
+
+    /// The unit, when the node records one.
+    pub fn unit(&self) -> Option<&str> {
+        match self {
+            ArrayData::ReferenceQuantity { unit, .. } | ArrayData::InlineQuantity { unit, .. } => {
+                Some(unit)
+            }
+            ArrayData::Reference(_) | ArrayData::Inline(_) => None,
+        }
+    }
+}
+
+/// An array node borrowed from a model: a reference to stored data or values in the tree.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum ArrayModel<'a> {
+    /// Referenced array.
+    Reference(&'a ArrayReference),
+    /// Inline array.
+    Inline(&'a InlineArray),
+}
+
+impl ArrayModel<'_> {
+    /// The array's shape: the declared shape of a reference or the nesting of inline values.
+    pub fn shape(&self) -> Vec<usize> {
+        match self {
+            ArrayModel::Reference(reference) => reference.shape.clone(),
+            ArrayModel::Inline(inline) => inline.shape(),
         }
     }
 }

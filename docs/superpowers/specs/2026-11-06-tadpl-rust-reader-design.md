@@ -375,7 +375,7 @@ pub trait InputArchive {
     fn tree(&self) -> Result<TreeSource>;                        // the top-level tree
     fn pointer(&self, pointer: &PointerModel) -> Result<TreeSource>;  // a separately stored subtree
     fn read_array(&self, reference: &ArrayReference) -> Result<NdArray>;
-    fn get_array(&self, array: &PlainArray) -> Result<NdArray> { /* provided: inline arrays decoded here, references sent to read_array */ }
+    fn get_array(&self, array: ArrayModel<'_>) -> Result<NdArray> { /* provided: inline arrays decoded here, references sent to read_array */ }
 }
 
 #[non_exhaustive] pub enum TreeSource { Json(String) }      // later: Yaml(String) for ASDF
@@ -395,8 +395,9 @@ pub enum PointerModel {
   The core (models, `MaskedImage`, the trait) builds with no backend at all, and CI checks that.
 - `open_archive` detects the format from the leading bytes, as Python's `backend_for_stream` does (`tadpl/python/tadpl/serialization/_backends.py`): `SIMPLE  =` for FITS, `{` after whitespace for JSON, and later the HDF5 signature.
   Gzip and zstd compressed files, which Python accepts, are left for later.
+- Every array, inline or referenced, is read through `get_array`, as in Python, so each backend decides what it accepts: the FITS backend refuses inline arrays and the JSON backend refuses references, with Python's messages.
 - Arrays come back with any number of dimensions, as Python's `get_array` does.
-  `Image` requires two; `Mask` requires two-dimensional `int32` chunks in the first build.
+  `Image` requires two; `Mask` requires two-dimensional chunks, cast to `int32` as Python casts them, in the first build.
   NDF stores masks in their native three-dimensional `uint8` layout (`_prefer_native_mask_arrays` in `tadpl/python/tadpl/ndf/_output_archive.py`), so the NDF backend adds that branch to `Mask` without changing the trait.
 - The JSON backend is the whole file: the tree is the document, arrays are inline only (Python's JSON archive rejects references too), and pointers name entries of the top-level `indirect` list.
 - The NDF backend stores the tree as JSON text at `/MORE/TADPL/JSON` and arrays at HDF5 paths named by `ndf:` sources.

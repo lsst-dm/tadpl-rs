@@ -15,7 +15,7 @@ use ndarray::{ArrayD, IxDyn};
 
 use super::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource};
 use crate::error::{Error, Result};
-use crate::model::{ArrayReference, ArraySource, NumberType, PointerModel};
+use crate::model::{ArrayModel, ArrayReference, ArraySource, NumberType, PointerModel};
 
 /// Newest `FMTVER` of the FITS container layout this reader understands.
 const SUPPORTED_FMTVER: i64 = 1;
@@ -347,6 +347,16 @@ impl InputArchive for FitsArchive<'_> {
         }
     }
 
+    /// Read a referenced array; an inline array is refused, as Python's FITS backend refuses it.
+    fn get_array(&self, array: ArrayModel<'_>) -> Result<NdArray> {
+        match array {
+            ArrayModel::Reference(reference) => self.read_array(reference),
+            ArrayModel::Inline(_) => Err(Error::Invalid(
+                "Inline array found where a reference array was expected.".into(),
+            )),
+        }
+    }
+
     fn read_array(&self, reference: &ArrayReference) -> Result<NdArray> {
         let ArraySource::Name(source) = &reference.source else {
             return Err(Error::Invalid(
@@ -626,6 +636,28 @@ mod tests {
                 _ => 0,
             };
             assert_eq!(value, expected, "mask[{y}, {x}]");
+        }
+    }
+
+    #[test]
+    fn inline_arrays_are_refused_in_fits_archives() {
+        use crate::model::{ArrayData, InlineArray, PlainArray};
+
+        let bytes = fixture("visit_image-1.1.0-dp2.fits");
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let tree: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
+        let inline: InlineArray =
+            parse_tree(r#"{"data": [[1.0]], "datatype": "float32"}"#).unwrap();
+        let message = "Inline array found where a reference array was expected.";
+        let mut image = tree.clone();
+        image.image.data = ArrayData::Inline(inline.clone());
+        let mut mask = tree.clone();
+        mask.mask.data = vec![PlainArray::Inline(inline)];
+        for edited in [image, mask] {
+            match crate::MaskedImage::from_model(&edited, &archive) {
+                Err(Error::Invalid(got)) => assert_eq!(got, message),
+                other => panic!("{other:?}"),
+            }
         }
     }
 

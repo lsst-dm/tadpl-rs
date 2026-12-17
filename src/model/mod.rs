@@ -17,7 +17,7 @@ use serde::ser::{SerializeMap, SerializeSeq};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 pub use array::{
-    ArrayData, ArrayReference, ArraySource, InlineArray, Nested, NumberType, PlainArray,
+    ArrayData, ArrayModel, ArrayReference, ArraySource, InlineArray, Nested, NumberType, PlainArray,
 };
 pub use image::ImageModel;
 pub use mask::{MaskModel, MaskPlaneModel};

@@ -9,7 +9,7 @@ use crate::archive::InputArchive;
 use crate::archive::NdArray;
 use crate::error::{Error, Result};
 use crate::geom::Bbox;
-use crate::model::{MaskModel, NumberType, Opaque, PlainArray};
+use crate::model::{MaskModel, NumberType, Opaque};
 
 /// Name and description of one mask plane.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -385,8 +385,8 @@ impl Mask {
         Some(self.array.plane(self.schema.bit(name)?))
     }
 
-    /// Build a mask from its model, reading referenced arrays from `archive`, as Python's
-    /// `MaskSerializationModel.deserialize` does.
+    /// Build a mask from its model, reading its arrays through [`InputArchive::get_array`],
+    /// as Python's `MaskSerializationModel.deserialize` does.
     ///
     /// The box comes from the shape of the first array, and the declared `dtype`, which must
     /// be an integer type, sets the schema and the in-memory array type.
@@ -442,11 +442,7 @@ impl Mask {
             )));
         }
         for (data, chunk_schema) in model.data.iter().zip(&chunk_schemas) {
-            let stored = match data {
-                PlainArray::Inline(inline) => crate::archive::decode_inline(inline)?,
-                PlainArray::Reference(_) => archive.get_array(data)?,
-            };
-            let chunk = int32_chunk(stored)?;
+            let chunk = int32_chunk(archive.get_array(data.as_array_model())?)?;
             Bbox::from_shape([chunk.nrows(), chunk.ncols()], model.yx0)?;
             array.update(&schema, chunk.view(), chunk_schema);
         }

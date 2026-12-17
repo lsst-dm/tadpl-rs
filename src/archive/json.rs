@@ -79,9 +79,10 @@ impl InputArchive for JsonArchive<'_> {
         }
     }
 
+    /// Refuse a referenced array, as Python's JSON backend does.
     fn read_array(&self, _reference: &ArrayReference) -> Result<NdArray> {
         Err(Error::Invalid(
-            "a JSON archive holds inline arrays only".into(),
+            "Only inline arrays are supported in JSON archives.".into(),
         ))
     }
 }
@@ -171,10 +172,15 @@ mod tests {
             datatype: NumberType::Float32,
             byteorder: None,
         };
-        assert!(matches!(
-            archive.read_array(&reference),
-            Err(Error::Invalid(_))
-        ));
+        match archive.get_array(crate::model::ArrayModel::Reference(&reference)) {
+            Err(Error::Invalid(message)) => {
+                assert_eq!(
+                    message,
+                    "Only inline arrays are supported in JSON archives."
+                )
+            }
+            other => panic!("{other:?}"),
+        }
     }
 
     #[test]

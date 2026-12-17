@@ -2,10 +2,10 @@
 
 use ndarray::{Array2, Ix2};
 
-use crate::archive::{InputArchive, NdArray, decode_inline};
+use crate::archive::{InputArchive, NdArray};
 use crate::error::{Error, Result};
 use crate::geom::Bbox;
-use crate::model::{ArrayData, ImageModel, Opaque, PlainArray};
+use crate::model::{ImageModel, Opaque};
 
 /// Two-dimensional pixel values of any supported element type.
 #[non_exhaustive]
@@ -133,25 +133,12 @@ impl Image {
         })
     }
 
-    /// Build an image from its model, reading referenced arrays from `archive`.
+    /// Build an image from its model, reading its array through [`InputArchive::get_array`].
     ///
     /// The node's `metadata` and `butler_info` are kept, as Python's `_finish_deserialize` does.
     pub fn from_model(model: &ImageModel, archive: &dyn InputArchive) -> Result<Image> {
-        let (nd, unit) = match &model.data {
-            ArrayData::ReferenceQuantity { value, unit } => (
-                archive.get_array(&PlainArray::Reference(value.clone()))?,
-                Some(unit.clone()),
-            ),
-            ArrayData::InlineQuantity { value, unit } => {
-                (decode_inline(value)?, Some(unit.clone()))
-            }
-            ArrayData::Reference(value) => (
-                archive.get_array(&PlainArray::Reference(value.clone()))?,
-                None,
-            ),
-            ArrayData::Inline(value) => (decode_inline(value)?, None),
-        };
-        let array = ImageArray::try_from(nd)?;
+        let array = ImageArray::try_from(archive.get_array(model.data.array())?)?;
+        let unit = model.data.unit().map(str::to_owned);
         let bbox = Bbox::from_shape(array.shape(), model.yx0)?;
         Ok(Image {
             array,
