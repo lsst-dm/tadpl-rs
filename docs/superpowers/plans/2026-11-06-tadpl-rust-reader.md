@@ -18,7 +18,7 @@ Public `from_model` constructors and the `MaskedImageTree` trait let a product c
 The sky projection is rebuilt with the pure-Rust `starlink-ast`.
 Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtures and reference JSON (pixels, mask bits, sky coordinates) that the Rust tests compare against.
 
-**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, at a revision with fitsrs PR #52 and the issue #49 fixes; see Task 1 Step 2), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.
+**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `fd67ba5`, which is PR #52 plus the issue #49 fixes; see Task 1 Step 2), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
 
 **Spec:** `docs/superpowers/specs/2026-11-06-tadpl-rust-reader-design.md` (in this repository). Read it before any task; it holds the file-format facts this plan cites.
 
@@ -32,7 +32,11 @@ Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtu
 - Everything a product crate needs is `pub`: the archive trait and `open_archive`, the serde models, `check_stamp`, `MaskedImageTree`, and the `from_model` constructors.
   Nothing in the crate names a product schema other than `masked_image`.
 - No threads; no `std::fs` outside `MaskedImage::read`, which is `#[cfg(not(target_arch = "wasm32"))]`.
-- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean after every task; run `cargo check` after edits before trusting rust-analyzer.
+- Tooling follows starlink-ast-rs (local checkout `/Users/timj/work/lsst/starlink-astrs`, branch `main`): `prek` runs the hooks in `.pre-commit-config.yaml` on every commit, and `prek run --all-files` must be clean after every task.
+  The hooks are file hygiene, `cargo fmt`, `cargo clippy --all-targets` and `cargo doc --no-deps`.
+  The `[lints]` table in `Cargo.toml` denies rustc warnings, clippy's default groups and rustdoc's lints, so plain `cargo` commands are as strict as CI.
+  Never bypass a hook with `--no-verify`.
+- Run `cargo check` after edits before trusting rust-analyzer.
 - Python changes in `tadpl` or `lsst/images` must be ruff- and mypy-clean; use a branch, never `main` (ask the user for the `DM-` ticket number for the branch name and news fragment).
 - Code comments and docstrings describe the code, never the plan or its history.
 - Record every bug or quirk found in the Python packages under Python Issues for Upstreaming, in the same commit as the work that found it.
@@ -157,7 +161,8 @@ Each entry gives:
 
 | Path | Responsibility |
 |---|---|
-| `Cargo.toml`, `README.md`, `.github/workflows/ci.yml` | Package, docs, CI (test, clippy, fmt, wasm32 build). |
+| `Cargo.toml`, `README.md`, `.github/workflows/ci.yml` | Package, docs, CI (test, clippy, fmt, doc, wasm32 build). |
+| `.pre-commit-config.yaml`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/config.toml` | Hooks run by `prek`, toolchain pin, formatter edition, cargo aliases; modeled on starlink-ast-rs. |
 | `src/lib.rs` | Module declarations and public re-exports. |
 | `src/error.rs` | `Error` (`#[non_exhaustive]`), `Result`. |
 | `src/geom.rs` | `Interval`, `Bbox`. |
@@ -184,7 +189,7 @@ Each entry gives:
 ### Task 1: Crate scaffold, errors, geometry, CI
 
 **Files:**
-- Create: `Cargo.toml`, `src/lib.rs`, `src/error.rs`, `src/geom.rs`, `.github/workflows/ci.yml`, `README.md`, `.gitignore` (`/target`)
+- Create: `Cargo.toml`, `src/lib.rs`, `src/error.rs`, `src/geom.rs`, `.github/workflows/ci.yml`, `README.md`, `.gitignore` (`/target`, `/.superpowers`), `.pre-commit-config.yaml`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/config.toml`
 
 **Interfaces:**
 - Produces:
@@ -225,10 +230,9 @@ impl Bbox {
 
 - [ ] **Step 2: Dependencies.**
 `cargo add serde --features derive && cargo add json5 ndarray thiserror`
-`cargo add fitsrs --git https://github.com/cds-astro/fitsrs --branch master`
-fitsrs master decodes quantized floating-point tiles wrongly (fitsrs issue #49).
-Until fitsrs PR #52 and the issue #49 fixes are merged, ask the user which git branch carries them, and depend on that branch instead, pinned with `rev`.
-A `[patch]` section that points at a local checkout works for local builds but breaks CI.
+fitsrs master decodes quantized floating-point tiles wrongly (fitsrs issue #49), so depend on the local clone that carries PR #52 and the issue #49 fixes, pinned by revision (decided by the user, 2026-12-16):
+`fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "fd67ba5523a97403263beb548562e8d1d6c17432", optional = true }`.
+CI cannot fetch that clone; switch to a public URL when the fixes are merged upstream or published on a fork.
 `cargo add starlink-ast --git https://github.com/Starlink/starlink-ast-rs`
 Make `fitsrs` optional and declare the backend features in `Cargo.toml`: `[features] default = ["fits", "json"]`, `fits = ["dep:fitsrs"]`, `json = []`.
 
@@ -250,7 +254,15 @@ fn bbox_json_round_trip_and_shape() {
 
 - [ ] **Step 6: Verify.** `cargo test` → PASS. `cargo check --lib --no-default-features` → success. `rustup target add wasm32-unknown-unknown --toolchain stable && rustup run stable cargo build --lib --target wasm32-unknown-unknown` → success. If a dependency fails to build for wasm32, stop and report which one.
 
-- [ ] **Step 7: CI and README.** `.github/workflows/ci.yml`: one job on `ubuntu-latest` with `dtolnay/rust-toolchain@stable` (components `clippy, rustfmt`, target `wasm32-unknown-unknown`) running `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo check --lib --no-default-features`, `cargo build --lib --target wasm32-unknown-unknown`. `README.md`: one paragraph on purpose and a link to the spec.
+- [ ] **Step 6a: Tooling.** Model each file on its starlink-ast-rs counterpart (`git -C /Users/timj/work/lsst/starlink-astrs show main:<file>`), keeping its explanatory comments where they apply to a single crate:
+  - `rust-toolchain.toml`: `channel = "stable"`, `components = ["clippy", "rustfmt"]`, plus `targets = ["wasm32-unknown-unknown"]`.
+  - `rustfmt.toml`: `edition = "2024"`.
+  - `Cargo.toml` lints, as starlink-ast-rs's `[workspace.lints.*]` but for one crate: `[lints.rust] warnings = "deny"`, `[lints.clippy] all = { level = "deny", priority = -1 }`, `[lints.rustdoc] all = { level = "deny", priority = -1 }`.
+  - `.cargo/config.toml`: aliases `lint = "clippy --all-targets"` and `fmt-check = "fmt --all -- --check"`.
+  - `.pre-commit-config.yaml`: the `pre-commit/pre-commit-hooks` hooks (`trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-toml`, `check-merge-conflict`, `check-added-large-files` with `--maxkb=2048`) with a top-level `exclude` of `^tests/data/.*$`, because fixtures and references must stay byte-exact; and local `language: system`, `pass_filenames: false`, `types: [rust]` hooks `cargo fmt --all --`, `cargo clippy --all-targets --` and `cargo doc --no-deps`.
+    The starlink-ast-specific `reanchor-citations` hook is not copied.
+  - Install the hooks with `prek install`, then run `prek run --all-files` → all hooks pass.
+- [ ] **Step 7: CI and README.** `.github/workflows/ci.yml`: one job on `ubuntu-latest` with `dtolnay/rust-toolchain@stable` (components `clippy, rustfmt`, target `wasm32-unknown-unknown`) and `env: RUSTFLAGS: "-D warnings"`, running `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, `cargo test`, `cargo check --lib --no-default-features`, `cargo build --lib --target wasm32-unknown-unknown`. `README.md`: one paragraph on purpose and a link to the spec.
 
 - [ ] **Step 8: Commit.** `git add -A && git commit -m "Scaffold tadpl crate with errors and geometry"`.
 
