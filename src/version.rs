@@ -224,60 +224,104 @@ mod tests {
         }
     }
 
-    /// Each node of the dp2 tree, with the schema it is checked as, and a way to reach it.
-    type NodeEdit = fn(&mut MaskedImageModel, &dyn Fn(&mut Option<String>, &mut u64));
+    /// A node's `schema_url`, `schema_version` and `min_read_version`.
+    type Stamp<'a> = (&'a mut Option<String>, &'a mut Option<String>, &'a mut u64);
 
+    /// A way to edit the stamp of one node of a tree.
+    type NodeEdit = fn(&mut MaskedImageModel, &dyn Fn(Stamp<'_>));
+
+    /// Each node of a product tree, with the schema it is checked as, and a way to reach it.
+    ///
+    /// Nodes the dp2 tree lacks are added as copies of the top-level sky projection or of
+    /// its `pixel_to_sky` transform before being edited.
     fn nodes() -> Vec<(&'static str, &'static str, NodeEdit)> {
         fn projection(tree: &mut MaskedImageModel) -> &mut SkyProjectionModel {
             tree.sky_projection.as_mut().unwrap()
         }
         vec![
             ("product", "visit_image", |t, f| {
-                f(&mut t.schema_version, &mut t.min_read_version)
+                f((
+                    &mut t.schema_url,
+                    &mut t.schema_version,
+                    &mut t.min_read_version,
+                ))
             }),
             ("image", "image", |t, f| {
-                f(&mut t.image.schema_version, &mut t.image.min_read_version)
+                let n = &mut t.image;
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ))
             }),
             ("mask", "mask", |t, f| {
-                f(&mut t.mask.schema_version, &mut t.mask.min_read_version)
+                let n = &mut t.mask;
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ))
             }),
             ("variance", "image", |t, f| {
-                f(
-                    &mut t.variance.schema_version,
-                    &mut t.variance.min_read_version,
-                )
+                let n = &mut t.variance;
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ))
             }),
             ("sky_projection", "sky_projection", |t, f| {
-                let p = projection(t);
-                f(&mut p.schema_version, &mut p.min_read_version)
+                let n = projection(t);
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ))
             }),
             ("pixel_to_sky", "transform", |t, f| {
-                let p = &mut projection(t).pixel_to_sky;
-                f(&mut p.schema_version, &mut p.min_read_version)
+                let n = &mut projection(t).pixel_to_sky;
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ))
             }),
             ("fits_approximation", "transform", |t, f| {
                 let p = projection(t);
-                let mut approximation = p.pixel_to_sky.clone();
-                f(
-                    &mut approximation.schema_version,
-                    &mut approximation.min_read_version,
-                );
-                p.fits_approximation = Some(approximation);
+                let mut n = p.pixel_to_sky.clone();
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ));
+                p.fits_approximation = Some(n);
             }),
             ("image.sky_projection", "sky_projection", |t, f| {
-                let mut p = projection(t).clone();
-                f(&mut p.schema_version, &mut p.min_read_version);
-                t.image.sky_projection = Some(p);
+                let mut n = projection(t).clone();
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ));
+                t.image.sky_projection = Some(n);
             }),
             ("mask.sky_projection", "sky_projection", |t, f| {
-                let mut p = projection(t).clone();
-                f(&mut p.schema_version, &mut p.min_read_version);
-                t.mask.sky_projection = Some(p);
+                let mut n = projection(t).clone();
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ));
+                t.mask.sky_projection = Some(n);
             }),
             ("variance.sky_projection", "sky_projection", |t, f| {
-                let mut p = projection(t).clone();
-                f(&mut p.schema_version, &mut p.min_read_version);
-                t.variance.sky_projection = Some(p);
+                let mut n = projection(t).clone();
+                f((
+                    &mut n.schema_url,
+                    &mut n.schema_version,
+                    &mut n.min_read_version,
+                ));
+                t.variance.sky_projection = Some(n);
             }),
         ]
     }
@@ -286,7 +330,7 @@ mod tests {
     fn unstamped_nodes_are_refused() {
         for (node, schema, edit) in nodes() {
             let mut tree = dp2();
-            edit(&mut tree, &|version, _| *version = None);
+            edit(&mut tree, &|(_, version, _)| *version = None);
             match check_core(&tree) {
                 Err(Error::Invalid(message)) => assert_eq!(
                     message,
@@ -296,6 +340,47 @@ mod tests {
                     ),
                     "{node}"
                 ),
+                other => panic!("{node}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn nodes_without_a_schema_url_are_refused() {
+        for (node, schema, edit) in nodes() {
+            let mut tree = dp2();
+            edit(&mut tree, &|(url, _, _)| *url = None);
+            let expected = if node == "product" {
+                "tree has no schema URL".to_owned()
+            } else {
+                format!("{schema} node has no schema URL")
+            };
+            match check_core(&tree) {
+                Err(Error::Invalid(message)) => assert_eq!(message, expected, "{node}"),
+                other => panic!("{node}: {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn every_node_needing_a_newer_reader_is_refused() {
+        for (node, schema, edit) in nodes() {
+            // Only the masked_image product's own min_read_version is known here.
+            let (mut tree, schema) = if node == "product" {
+                (
+                    load("masked_image", "masked_image-1.0.0.json"),
+                    "masked_image",
+                )
+            } else {
+                (dp2(), schema)
+            };
+            edit(&mut tree, &|(_, _, min_read_version)| *min_read_version = 2);
+            match check_core(&tree) {
+                Err(Error::UnsupportedVersion {
+                    schema: refused,
+                    min_read_version: 2,
+                    supported: 1,
+                }) => assert_eq!(refused, schema, "{node}"),
                 other => panic!("{node}: {other:?}"),
             }
         }
