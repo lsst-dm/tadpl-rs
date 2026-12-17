@@ -303,16 +303,18 @@ pub trait MaskedImageTree { /* the core nodes of any product's tree model */ }
 MaskedImage::from_model(tree: &dyn MaskedImageTree, archive: &dyn InputArchive) -> Result<MaskedImage>
 Image::from_model(..), Mask::from_model(..), SkyProjection::from_model(..)  // same pattern
 
-pub struct MaskedImage { /* image, mask, variance, sky_projection, data_model */ }
+pub struct MaskedImage { /* image, mask, variance, sky_projection, data_model, metadata, butler_info */ }
 impl MaskedImage {
     // Fails unless the three planes share one Bbox, as Python's MaskedImage.__init__ does.
-    pub fn new(image: Image, mask: Mask, variance: Image,
-               sky_projection: Option<SkyProjection>, data_model: DataModel) -> Result<MaskedImage>;
+    pub fn new(image: Image, mask: Mask, variance: Image, sky_projection: Option<SkyProjection>,
+               metadata: Option<Opaque>, data_model: DataModel) -> Result<MaskedImage>;
     pub fn image(&self) -> &Image;
     pub fn mask(&self) -> &Mask;
     pub fn variance(&self) -> &Image;
     pub fn sky_projection(&self) -> Option<&SkyProjection>;
     pub fn data_model(&self) -> &DataModel;  // schema name and version, e.g. ("visit_image", "1.1.0")
+    pub fn metadata(&self) -> Option<&Opaque>;     // the node's metadata, kept as Python's _finish_deserialize does
+    pub fn butler_info(&self) -> Option<&Opaque>;  // likewise; Image and Mask have both too
 }
 
 pub struct Image { /* pixels, unit: Option<String>, bbox: Bbox */ }  // array(), unit(), bbox()
@@ -424,6 +426,8 @@ Rust has no inheritance, so the crates use composition plus a trait (decided 202
 pub trait MaskedImageTree {
     fn schema_url(&self) -> Option<&str>;
     fn min_read_version(&self) -> u64;
+    fn metadata(&self) -> Option<&Opaque>;
+    fn butler_info(&self) -> Option<&Opaque>;
     fn image(&self) -> &ImageModel;
     fn mask(&self) -> &MaskModel;
     fn variance(&self) -> &ImageModel;

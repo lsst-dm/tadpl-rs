@@ -47,6 +47,10 @@ pub trait MaskedImageTree {
     fn schema_url(&self) -> Option<&str>;
     /// Smallest reader major version that can interpret the tree.
     fn min_read_version(&self) -> u64;
+    /// Additional unstructured metadata of the product.
+    fn metadata(&self) -> Option<&Opaque>;
+    /// Information about the butler dataset backing the file.
+    fn butler_info(&self) -> Option<&Opaque>;
     /// The image plane.
     fn image(&self) -> &ImageModel;
     /// The mask plane.
@@ -64,6 +68,14 @@ impl MaskedImageTree for MaskedImageModel {
 
     fn min_read_version(&self) -> u64 {
         self.min_read_version
+    }
+
+    fn metadata(&self) -> Option<&Opaque> {
+        self.metadata.as_ref()
+    }
+
+    fn butler_info(&self) -> Option<&Opaque> {
+        self.butler_info.as_ref()
     }
 
     fn image(&self) -> &ImageModel {

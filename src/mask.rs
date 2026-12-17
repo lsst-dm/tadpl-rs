@@ -6,7 +6,7 @@ use crate::archive::InputArchive;
 use crate::archive::NdArray;
 use crate::error::{Error, Result};
 use crate::geom::Bbox;
-use crate::model::{MaskModel, PlainArray};
+use crate::model::{MaskModel, Opaque, PlainArray};
 
 /// Number of planes stored in each on-disk integer array.
 const PLANES_PER_CHUNK: usize = 31;
@@ -63,6 +63,8 @@ pub struct Mask {
     array: Array3<u8>,
     schema: MaskSchema,
     bbox: Bbox,
+    metadata: Option<Opaque>,
+    butler_info: Option<Opaque>,
 }
 
 impl Mask {
@@ -86,9 +88,20 @@ impl Mask {
         &self.bbox
     }
 
+    /// The unstructured metadata of the mask's node, when the file records any.
+    pub fn metadata(&self) -> Option<&Opaque> {
+        self.metadata.as_ref()
+    }
+
+    /// The butler dataset information of the mask's node, when the file records any.
+    pub fn butler_info(&self) -> Option<&Opaque> {
+        self.butler_info.as_ref()
+    }
+
     /// The part of the mask inside `bbox`, given in the same pixel coordinates as [`Mask::bbox`].
     ///
-    /// The result owns a copy of the pixels, has `bbox` as its bounding box and keeps the schema.
+    /// The result owns a copy of the pixels, has `bbox` as its bounding box and keeps the schema,
+    /// the metadata and the butler information, as Python's `Mask.__getitem__` does.
     /// Fails with [`Error::OutOfBounds`] unless the mask's box contains `bbox`.
     pub fn subset(&self, bbox: &Bbox) -> Result<Mask> {
         let [y, x] = bbox.slice_within(&self.bbox)?;
@@ -96,6 +109,8 @@ impl Mask {
             array: self.array.slice(s![y, x, ..]).to_owned(),
             schema: self.schema.clone(),
             bbox: *bbox,
+            metadata: self.metadata.clone(),
+            butler_info: self.butler_info.clone(),
         })
     }
 
@@ -106,6 +121,8 @@ impl Mask {
     }
 
     /// Build a mask from its model, reading referenced arrays from `archive`.
+    ///
+    /// The node's `metadata` and `butler_info` are kept, as Python's `_finish_deserialize` does.
     pub fn from_model(model: &MaskModel, archive: &dyn InputArchive) -> Result<Mask> {
         let arrays = model
             .data
@@ -148,6 +165,8 @@ impl Mask {
             array,
             schema,
             bbox,
+            metadata: model.metadata.clone(),
+            butler_info: model.butler_info.clone(),
         })
     }
 }
@@ -228,6 +247,8 @@ mod tests {
             array: packed,
             schema,
             bbox: Bbox::from_shape([1, 1], [0, 0]).unwrap(),
+            metadata: None,
+            butler_info: None,
         };
         assert_eq!(mask.get("P30").unwrap(), array![[true]]);
         assert_eq!(mask.get("P38").unwrap(), array![[true]]);

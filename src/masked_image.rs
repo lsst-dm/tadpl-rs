@@ -7,7 +7,7 @@ use crate::error::{Error, Result};
 use crate::geom::Bbox;
 use crate::image::Image;
 use crate::mask::Mask;
-use crate::model::{MaskedImageModel, MaskedImageTree};
+use crate::model::{MaskedImageModel, MaskedImageTree, Opaque};
 use crate::projection::SkyProjection;
 use crate::version::{DataModel, check_core};
 
@@ -22,11 +22,14 @@ pub struct MaskedImage {
     variance: Image,
     sky_projection: Option<SkyProjection>,
     data_model: DataModel,
+    metadata: Option<Opaque>,
+    butler_info: Option<Opaque>,
 }
 
 impl MaskedImage {
     /// Assemble a masked image from its planes.
     ///
+    /// The result has no butler information, which only a file supplies.
     /// Fails with [`Error::Invalid`] unless the three planes share one bounding box, or if the
     /// variance has a unit and the image does not, as Python's `MaskedImage.__init__` does.
     pub fn new(
@@ -34,6 +37,7 @@ impl MaskedImage {
         mask: Mask,
         variance: Image,
         sky_projection: Option<SkyProjection>,
+        metadata: Option<Opaque>,
         data_model: DataModel,
     ) -> Result<MaskedImage> {
         check_planes(&image, &mask, &variance)?;
@@ -43,6 +47,8 @@ impl MaskedImage {
             variance,
             sky_projection,
             data_model,
+            metadata,
+            butler_info: None,
         })
     }
 
@@ -81,10 +87,22 @@ impl MaskedImage {
         self.image.unit()
     }
 
+    /// The unstructured metadata of the product's top-level node, when the file records any.
+    pub fn metadata(&self) -> Option<&Opaque> {
+        self.metadata.as_ref()
+    }
+
+    /// The butler dataset information of the product's top-level node, when the file records any.
+    pub fn butler_info(&self) -> Option<&Opaque> {
+        self.butler_info.as_ref()
+    }
+
     /// The part of the masked image inside `bbox`, given in the same pixel coordinates as the planes.
     ///
     /// The planes are copied.
-    /// The sky projection and data model carry over unchanged because pixel coordinates are absolute.
+    /// The sky projection and data model carry over unchanged because pixel coordinates are absolute,
+    /// and the metadata and butler information of the masked image and of each plane carry over,
+    /// as Python's `MaskedImage.__getitem__` does.
     /// Fails with [`Error::OutOfBounds`] unless every plane's box contains `bbox`.
     pub fn subset(&self, bbox: &Bbox) -> Result<MaskedImage> {
         Ok(MaskedImage {
@@ -93,6 +111,8 @@ impl MaskedImage {
             variance: self.variance.subset(bbox)?,
             sky_projection: self.sky_projection.clone(),
             data_model: self.data_model.clone(),
+            metadata: self.metadata.clone(),
+            butler_info: self.butler_info.clone(),
         })
     }
 
@@ -120,6 +140,7 @@ impl MaskedImage {
     ///
     /// Product crates call this with their own tree model.
     /// The projection is the tree's own, or the image's when the tree has none.
+    /// The tree's `metadata` and `butler_info` are kept, as Python's `_finish_deserialize` does.
     pub fn from_model(
         tree: &dyn MaskedImageTree,
         archive: &dyn InputArchive,
@@ -133,7 +154,16 @@ impl MaskedImage {
             .or(tree.image().sky_projection.as_ref())
             .map(|model| SkyProjection::from_model(model, archive))
             .transpose()?;
-        MaskedImage::new(image, mask, variance, sky_projection, data_model)
+        let mut masked_image = MaskedImage::new(
+            image,
+            mask,
+            variance,
+            sky_projection,
+            tree.metadata().cloned(),
+            data_model,
+        )?;
+        masked_image.butler_info = tree.butler_info().cloned();
+        Ok(masked_image)
     }
 }
 
@@ -216,6 +246,7 @@ mod tests {
             mi.mask().clone(),
             mi.variance().clone(),
             mi.sky_projection().cloned(),
+            mi.metadata().cloned(),
             mi.data_model().clone(),
         )
         .unwrap();
@@ -229,10 +260,44 @@ mod tests {
                 mi.mask().subset(&part).unwrap(),
                 mi.variance().clone(),
                 None,
+                None,
                 mi.data_model().clone(),
             ),
             Err(Error::Invalid(_))
         ));
+    }
+
+    #[test]
+    fn metadata_and_butler_info_are_kept_and_subset() {
+        use crate::model::Opaque;
+
+        let mut tree = fixture("visit_image/visit_image-1.1.0-dp2.json");
+        let tagged = |tag: &str| {
+            Some(Opaque::Object(vec![(
+                "tag".to_owned(),
+                Opaque::String(tag.to_owned()),
+            )]))
+        };
+        assert!(tree.metadata.is_some());
+        tree.butler_info = tagged("product butler");
+        tree.image.metadata = tagged("image metadata");
+        tree.image.butler_info = tagged("image butler");
+        tree.mask.metadata = tagged("mask metadata");
+        tree.mask.butler_info = tagged("mask butler");
+        tree.variance.metadata = tagged("variance metadata");
+        let mi = MaskedImage::from_model(&tree, &InlineOnly::new()).unwrap();
+        let part = Bbox::from_shape([3, 5], [2, 4]).unwrap();
+        let sub = mi.subset(&part).unwrap();
+        for m in [&mi, &sub] {
+            assert_eq!(m.metadata(), tree.metadata.as_ref());
+            assert_eq!(m.butler_info(), tree.butler_info.as_ref());
+            assert_eq!(m.image().metadata(), tree.image.metadata.as_ref());
+            assert_eq!(m.image().butler_info(), tree.image.butler_info.as_ref());
+            assert_eq!(m.mask().metadata(), tree.mask.metadata.as_ref());
+            assert_eq!(m.mask().butler_info(), tree.mask.butler_info.as_ref());
+            assert_eq!(m.variance().metadata(), tree.variance.metadata.as_ref());
+            assert_eq!(m.variance().butler_info(), None);
+        }
     }
 
     #[test]

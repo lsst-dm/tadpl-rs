@@ -5,7 +5,7 @@ use ndarray::{Array2, Ix2};
 use crate::archive::{InputArchive, NdArray, decode_inline};
 use crate::error::{Error, Result};
 use crate::geom::Bbox;
-use crate::model::{ArrayData, ImageModel, PlainArray};
+use crate::model::{ArrayData, ImageModel, Opaque, PlainArray};
 
 /// Two-dimensional pixel values of any supported element type.
 #[non_exhaustive]
@@ -73,6 +73,8 @@ pub struct Image {
     array: ImageArray,
     unit: Option<String>,
     bbox: Bbox,
+    metadata: Option<Opaque>,
+    butler_info: Option<Opaque>,
 }
 
 impl ImageArray {
@@ -105,9 +107,20 @@ impl Image {
         &self.bbox
     }
 
+    /// The unstructured metadata of the image's node, when the file records any.
+    pub fn metadata(&self) -> Option<&Opaque> {
+        self.metadata.as_ref()
+    }
+
+    /// The butler dataset information of the image's node, when the file records any.
+    pub fn butler_info(&self) -> Option<&Opaque> {
+        self.butler_info.as_ref()
+    }
+
     /// The part of the image inside `bbox`, given in the same pixel coordinates as [`Image::bbox`].
     ///
-    /// The result owns a copy of the pixels and has `bbox` as its bounding box.
+    /// The result owns a copy of the pixels, has `bbox` as its bounding box and keeps the
+    /// metadata and butler information, as Python's `Image.__getitem__` does.
     /// Fails with [`Error::OutOfBounds`] unless the image's box contains `bbox`.
     pub fn subset(&self, bbox: &Bbox) -> Result<Image> {
         let ranges = bbox.slice_within(&self.bbox)?;
@@ -115,10 +128,14 @@ impl Image {
             array: self.array.slice(ranges),
             unit: self.unit.clone(),
             bbox: *bbox,
+            metadata: self.metadata.clone(),
+            butler_info: self.butler_info.clone(),
         })
     }
 
     /// Build an image from its model, reading referenced arrays from `archive`.
+    ///
+    /// The node's `metadata` and `butler_info` are kept, as Python's `_finish_deserialize` does.
     pub fn from_model(model: &ImageModel, archive: &dyn InputArchive) -> Result<Image> {
         let (nd, unit) = match &model.data {
             ArrayData::ReferenceQuantity { value, unit } => (
@@ -136,7 +153,13 @@ impl Image {
         };
         let array = ImageArray::try_from(nd)?;
         let bbox = Bbox::from_shape(array.shape(), model.yx0)?;
-        Ok(Image { array, unit, bbox })
+        Ok(Image {
+            array,
+            unit,
+            bbox,
+            metadata: model.metadata.clone(),
+            butler_info: model.butler_info.clone(),
+        })
     }
 }
 #[cfg(test)]

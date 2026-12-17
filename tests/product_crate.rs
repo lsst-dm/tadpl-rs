@@ -3,7 +3,7 @@
 use std::fs;
 
 use serde::Deserialize;
-use tadpl::model::{ImageModel, MaskModel, SkyProjectionModel};
+use tadpl::model::{ImageModel, MaskModel, Opaque, SkyProjectionModel};
 use tadpl::{
     DataModel, Image, Mask, MaskedImage, MaskedImageTree, SkyProjection, check_stamp, open_archive,
 };
@@ -18,6 +18,8 @@ struct VisitImageModel {
     schema_url: Option<String>,
     #[serde(default = "one")]
     min_read_version: u64,
+    metadata: Option<Opaque>,
+    butler_info: Option<Opaque>,
     image: ImageModel,
     mask: MaskModel,
     variance: ImageModel,
@@ -31,6 +33,12 @@ impl MaskedImageTree for VisitImageModel {
     }
     fn min_read_version(&self) -> u64 {
         self.min_read_version
+    }
+    fn metadata(&self) -> Option<&Opaque> {
+        self.metadata.as_ref()
+    }
+    fn butler_info(&self) -> Option<&Opaque> {
+        self.butler_info.as_ref()
     }
     fn image(&self) -> &ImageModel {
         &self.image
@@ -112,6 +120,7 @@ fn product_crate_can_assemble_masked_image_from_planes() {
         mask.clone(),
         variance.clone(),
         Some(projection),
+        model.metadata.clone(),
         data_model.clone(),
     )
     .unwrap();
@@ -119,12 +128,15 @@ fn product_crate_can_assemble_masked_image_from_planes() {
     assert_eq!(assembled.image().array(), direct.image().array());
     assert_eq!(assembled.mask().array(), direct.mask().array());
     assert_eq!(assembled.data_model(), direct.data_model());
+    assert_eq!(assembled.metadata(), direct.metadata());
+    assert!(direct.metadata().is_some());
     let corner = tadpl::Bbox::from_shape([2, 2], [0, 0]).unwrap();
     assert!(
         MaskedImage::new(
             image,
             mask.subset(&corner).unwrap(),
             variance,
+            None,
             None,
             data_model
         )
