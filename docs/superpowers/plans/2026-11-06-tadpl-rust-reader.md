@@ -18,7 +18,7 @@ Public `from_model` constructors and the `MaskedImageTree` trait let a product c
 The sky projection is rebuilt with the pure-Rust `starlink-ast`.
 Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtures and reference JSON (pixels, mask bits, sky coordinates) that the Rust tests compare against.
 
-**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `fd67ba5`, which is PR #52 plus the issue #49 fixes; see Task 1 Step 2), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
+**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `bc9616c` on branch `issue-49-pr53`, which is PR #52, the issue #49 fixes and PR #53; see Task 1 Step 2 and Execution notes), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
 
 **Spec:** `docs/superpowers/specs/2026-11-06-tadpl-rust-reader-design.md` (in this repository). Read it before any task; it holds the file-format facts this plan cites.
 
@@ -65,7 +65,7 @@ Each has a test in the task named.
 2. Images with `NaN` pixels (NO_DATA regions) must read back as `NaN`, not error or zero — fixture variant `nan` (Task 2), compared NaN-aware (Task 8).
 3. Masks with more than 31 planes are split over several int32 HDUs, and `null` placeholders shift bit positions — synthetic 40-plane unpack test (Task 6).
 4. Non-zero image origin (`yx0`) must shift both pixel indices and the GRID frame correctly — cell coadd fixture has `yx0 = (48, 36)`; GRID test (Task 7).
-5. Tile shapes other than one row, with partial edge tiles, must reassemble in image order — fixture variant `tiled` with tile shape (5, 7) on 16×16 (Task 2), `untile` unit test (Task 5).
+5. Tile shapes other than one row, with partial edge tiles, must reassemble in image order — fixture variant `tiled` with tile shape (5, 7) on 16×16 (Task 2), `place_pixels` unit tests (Task 5).
 6. Uncompressed `IMAGE` HDUs (compression disabled at write time) must read like compressed ones — fixture variant `uncompressed` (Task 2), read in Task 5 and Task 8.
 7. Core node models that drop a field would make a later writer lose data silently — no-unknown-fields test over every fixture (Task 3, and Task 5 for FITS trees).
 8. A product crate must be able to wrap a `MaskedImage` using only the public API — stand-in product test outside the crate (Task 8).
@@ -114,12 +114,12 @@ Each entry gives:
 5. **`tadpl-admin minify` cannot pass options to minifiers** (`tadpl`).
    - Where: `tadpl/python/tadpl/tests/_minify_for_fixtures.py`, `minify()`, which calls the registered minifier with the object alone.
    - Effect: the real sky projection cannot be kept when minifying visit and difference images.
-   - Status: open; Task 9 fixes it.
+   - Status: fixed by Task 9 on the `tickets/DM-57505` branch of `tadpl` (not yet merged).
    - Found: 2026-12-16, plan update for the package split.
 6. **The `lsst.images` minifier uses `tadpl` private code** (`lsst.images`).
    - Where: `_linear_approx_projection` in `images/python/lsst/images/tests/_minify_for_fixtures.py` uses `Transform._ast_mapping` and `tadpl._transforms._ast.PolyMap`.
    - Effect: a private change in `tadpl` can break `lsst.images`.
-   - Status: open; Task 9 fixes it by making the fit a public `SkyProjection.linear_approx`.
+   - Status: fixed by Task 9 on the `tickets/DM-57505` branches (not yet merged): the fit is the public `SkyProjection.linear_approx`.
    - Found: 2026-12-16, plan update for the package split.
 7. **No public way to replace a product's sky projection** (`tadpl`, `lsst.images`).
    - Where: `Image.view(sky_projection=...)` exists, but `MaskedImage` and products such as `VisitImage` have no equivalent, so `_subset_visit_image` rebuilds the whole `VisitImage` from its components.
@@ -141,6 +141,21 @@ Each entry gives:
      Open points, including how a reader learns the base's `min_read_version`, are in the spec (A declared `tadpl` base model).
    - Status: open.
    - Found: 2026-12-16, design discussion of product crates.
+
+## Execution notes
+
+Executed 2026-12-16 to 2026-12-17 on branch `rust-reader`.
+Where execution departed from the task text below, this list is the record.
+
+- fitsrs pin: tile-compressed `int32` pixels were scaled through `f32`, which loses mask planes 24–30, so the pin moved to the local branch `issue-49-pr53` (rev `bc9616c`), which adds fitsrs PR #53.
+  Task 5b's fixture fails at the old pin and passes at the new one.
+- Task 5: fitsrs yields each tile-compressed pixel with its global index, so `src/archive/tiles.rs` and `untile` were not built; `place_pixels` in `src/archive/fits.rs` places each pixel by index and rejects out-of-range, repeated and missing pixels.
+  Images with non-identity `BSCALE`/`BZERO`, and tile-compressed `float64` images (fitsrs yields them as `f32`), are refused as unsupported.
+- Task 5b (added): a fixture whose mask sets planes in the top bits of an `int32` element, with a test that reads them exactly.
+- Task 7: a stored FrameSet stays a FrameSet as its step, the GRID FrameSet's sky frame leaves `System` unset as Python's `SkyFrame("")` does, points AST cannot convert become `NaN`, empty input gives empty output, coordinates are standardized as Python's `Transform.apply_forward`/`apply_inverse` do, and the pixel-unit and ICRS checks apply only to `pixel_to_sky`, as in `SkyProjection.__init__`.
+- Task 8b (added): `Image`, `Mask` and `MaskedImage` gain `subset(&Bbox)`, as Python's `__getitem__` with a `Box`, with `Interval`/`Bbox` `contains` and `slice_within` and `Error::OutOfBounds`.
+- Task 9 used ticket DM-57505: `tadpl` 7908e75 and `lsst.images` f969abf on `tickets/DM-57505`, not merged.
+- Task 10 used a DP2 visit image and a DP2 cell coadd supplied by the user; `make_fixtures.py` takes one path per `--real`.
 
 ---
 
@@ -174,7 +189,6 @@ Each entry gives:
 | `src/model/masked_image.rs` | `MaskedImageModel`, `MaskedImageTree`. |
 | `src/version.rs` | `check_stamp`, `check_core`, `DataModel`. |
 | `src/archive/mod.rs` | `InputArchive`, `ArchiveInfo`, `ArchiveFormat`, `TreeSource`, `NdArray`, `open_archive`, inline-array decoding. |
-| `src/archive/tiles.rs` | `untile` (feature `fits`). |
 | `src/archive/fits.rs` | `FitsArchive` (feature `fits`): HDU index, JSON rows, image pixels. |
 | `src/archive/json.rs` | `JsonArchive` (feature `json`). |
 | `src/image.rs` | `ImageArray`, `Image`. |
@@ -235,6 +249,7 @@ impl Bbox {
 fitsrs master decodes quantized floating-point tiles wrongly (fitsrs issue #49), so depend on the local clone that carries PR #52 and the issue #49 fixes, pinned by revision (decided by the user, 2026-12-16):
 `fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "fd67ba5523a97403263beb548562e8d1d6c17432", optional = true }`.
 CI cannot fetch that clone; switch to a public URL when the fixes are merged upstream or published on a fork.
+As executed, the pin moved to rev `bc9616c159f8d02786e9ba93caee736a497b56c6` (branch `issue-49-pr53`), which adds PR #53 (see Execution notes).
 `cargo add starlink-ast --git https://github.com/Starlink/starlink-ast-rs`
 Make `fitsrs` optional and declare the backend features in `Cargo.toml`: `[features] default = ["fits", "json"]`, `fits = ["dep:fitsrs"]`, `json = []`.
 

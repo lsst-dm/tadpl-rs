@@ -45,7 +45,8 @@ These are calls made in the design discussion, not requirements from the data.
 - HDF5 (NDF) and ASDF archives.
   The archive interface must admit them as further backends.
 - PSFs, aperture corrections, backgrounds, summary statistics, `obs_info`, provenance, noise realizations, mask fractions, and other product-specific components.
-- Partial or cutout reads; whole images are read.
+- Partial or cutout reads from a file; whole images are read.
+  Subsets of an image already in memory, as Python's `image[bbox]`, are supported.
 - Full JSON-schema validation, or re-implementing pydantic validators beyond what the core needs.
 - Rubin-specific product types (`VisitImage`, `DifferenceImage`, `CellCoadd`).
   They belong in `lsst-images-rs`, and this crate's public API must let that crate build them (see Designing for later work).
@@ -67,7 +68,8 @@ These were decided by the project owner during the discussion.
 - FITS reading uses the CDS [`fitsrs`](https://github.com/cds-astro/fitsrs) crate.
   [PR #48](https://github.com/cds-astro/fitsrs/pull/48) (merged 2026-11-09) fixed reading these files' tile-compressed HDUs.
   Master still decodes quantized floating-point tiles wrongly ([issue #49](https://github.com/cds-astro/fitsrs/issues/49); see Risks and unknowns).
-  Depend on fitsrs from git at a revision that has [PR #52](https://github.com/cds-astro/fitsrs/pull/52) and the issue #49 fixes, until those are merged and released.
+  Depend on fitsrs from git at a revision that has [PR #52](https://github.com/cds-astro/fitsrs/pull/52), the issue #49 fixes and [PR #53](https://github.com/cds-astro/fitsrs/pull/53), until those are merged and released.
+  PR #53 returns tile-compressed integers unscaled; without it, int32 mask values above 2^24 are rounded through `f32`.
 - AST uses the `starlink-ast` crate from the pure-Rust port (`Starlink/starlink-ast-rs` on GitHub, crate `crates/starlink-ast`), which already builds for wasm32 and provides `serial::from_native_string`.
 - The public result is a `MaskedImage`-like object mirroring the Python class, not loose components.
 - The viewer works from AST `GRID` coordinates, so the image origin is applied with a `ShiftMap` in front of the pixel-to-sky transform.
@@ -216,7 +218,7 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
 - A box is `{"y": {"start", "stop"}, "x": {"start", "stop"}}` with exclusive `stop`.
 - A mapping is either:
   - inline: `{"ast": "<AST native encoding>"}`.
-    The object may be a bare Mapping or a whole FrameSet; a FrameSet is used as its base-to-current mapping, as AST itself does.
+    The object may be a bare Mapping or a whole FrameSet; a FrameSet is used as its base-to-current mapping, as AST itself does, and is kept whole as its step so that a writer can write it back.
   - a pointer: `{"column": {"name": "JSON", "data": <array reference to fits:JSON[1]>}, "row": N}`, meaning row `N` of the JSON table, which holds a separately serialized FrameSet (for example a `camera_frame_set` model whose frames are identified by AST `Ident` values `FOCAL_PLANE`, `FIELD_ANGLE` and `DETECTOR_<id>`).
 - Real data-release files use the inline form with a whole FrameSet.
   - Visit images carry a TAN-SIP FrameSet of roughly 100 KB.
@@ -309,8 +311,8 @@ pub struct MaskedImage {
     pub data_model: DataModel,      // schema name and version, e.g. ("visit_image", "1.1.0")
 }
 
-pub struct Image { /* pixels, unit: Option<String>, bbox: Box */ }
-pub struct Mask  { /* packed planes, schema: MaskSchema, bbox: Box */ }
+pub struct Image { /* pixels, unit: Option<String>, bbox: Bbox */ }
+pub struct Mask  { /* packed planes, schema: MaskSchema, bbox: Bbox */ }
 impl Mask {
     pub fn planes(&self) -> &[Option<MaskPlane>];        // name + description, in order
     pub fn get(&self, name: &str) -> Option<Array2<bool>>;
@@ -322,9 +324,11 @@ impl SkyProjection {
     pub fn sky_to_pixel(&self, ra: &[f64], dec: &[f64]) -> (Vec<f64>, Vec<f64>);
     // GRID base frame, logical pixel frame, ICRS SkyFrame current frame;
     // for AST-aware viewers.  Mirrors Python's Transform.as_fits_wcs.
-    pub fn grid_frame_set(&self, bbox: &Box) -> FrameSet;
+    pub fn grid_frame_set(&self, bbox: &Bbox) -> FrameSet;
 }
 ```
+
+The Rust name of Python's `Box` is `Bbox`, because `Box` is Rust's heap pointer.
 
 - Names mirror the Python classes so that someone who knows the Python `tadpl` package can read the Rust API.
 - The mask mirrors the Python in-memory layout (plane schema plus packed bits) so that plane indices match Python; the on-disk int32 chunking stays private.
@@ -398,7 +402,9 @@ What the first build does so that this stays easy:
   A test checks that every core node of every fixture parses with no unknown fields.
 - `SkyProjection` keeps the frames, bounds and per-step mappings of the transform it was built from, and the `fits_approximation`, not only the composed mapping.
   The `starlink-ast` port can write AST objects back with `to_native_string`.
-- Two things are left to the writer itself: emitting `NaN` and `Infinity` the way Python does (`serde_json` cannot, and the `json5` crate's output has not been checked against Python's), and recomputing `fits_approximation` after an edit.
+- Two things are left to the writer itself: formatting numbers the way Python does, and recomputing `fits_approximation` after an edit.
+  `serde_json` cannot write `NaN` or `Infinity`.
+  The `json5` crate writes them as Python does and reads them back, but it writes an integral float such as `1.0` as `1`, which reads back as an integer.
 
 ### Product crates (`lsst-images-rs`)
 
@@ -452,6 +458,7 @@ pub struct DifferenceImage { pub visit_image: VisitImage, pub kernel: Option<Ker
   The `lsst.images` minifiers replace a visit or difference image's projection with an affine `PolyMap` by default (`linearize_projection=True`), which would leave the real TAN-SIP FrameSet untested.
   The `tadpl-admin minify` driver calls a minifier with the object alone, so there is no way to ask for the real projection.
   A prerequisite is a change to the Python packages, so that the FITS fixtures keep the real FrameSet (about 100 KB, acceptable in a FITS fixture).
+  That change is on the `tickets/DM-57505` branches of `tadpl` and `lsst.images`.
   The affine fit uses only `tadpl` and AST, so it moves to `tadpl` as a public `SkyProjection.linear_approx(bbox, tol)`.
   `tadpl-admin minify` gains `--keep-projection`, which passes `linearize_projection=False` to minifiers that accept it.
   The `lsst.images` minifiers keep installing the fitted projection, because that needs each product rebuilt from its components.
@@ -531,6 +538,17 @@ Because Python's migrations are plain transforms of the JSON tree, they port to 
 When the crate adds support for a new major of a core schema, it ports the Python migrations for that schema at the same time; until then, `min_read_version` makes the crate reject the newer files rather than misread them.
 The committed fixtures give a cross-language check: migrating an older-version fixture in Rust must produce what Python produces, and the `as_shipped` / `canonical` pairs pin read-time normalization.
 
+### Cutout reads
+
+Reading only the part of a file inside a bounding box, as Python's `read(..., bbox=...)` does, would let viewers open small regions of large images quickly.
+It needs tile-level access to compressed HDUs, which `fitsrs` decodes whole, so it needs planning with `fitsrs` first.
+
+### Every `tadpl` model
+
+The crate should eventually represent every `tadpl` model, not only those inside a masked image: fields, PSFs and the other components a product carries.
+PSFs are the hardest, because PSFEx is C++ and Piff is Python, so evaluating them needs a port or another approach.
+The archive and model layers do not assume a masked image, so new node types can be added beside it.
+
 ## Left to the builder
 
 - Module layout, error types, and how pixel element types are represented (generic `Image<T>` or an enum over `datatype`).
@@ -545,6 +563,8 @@ The committed fixtures give a cross-language check: migrating an older-version f
   On 2026-12-16, with all three applied and a fused multiply-add for `ZSCALE`/`ZZERO`, fitsrs matched astropy bit for bit on a DP2 visit image.
   Without the fused multiply-add, the differences were at most two f32 ULPs, and below 2.4e-7 for values under 1 (`ZSCALE` about 1.45).
   The `f64`, zero-marker and fused multiply-add changes were proposed as patches on top of PR #52 in [a comment on issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) (2026-12-17).
+- `fitsrs` returns tile-compressed integer pixels after scaling them through `f32` unless [PR #53](https://github.com/cds-astro/fitsrs/pull/53) is applied, which loses bits above 2^24; `tadpl` packs 31 mask planes into each `int32` element.
+- `fitsrs` yields `f32` values for tile-compressed `float64` images, so `tadpl` refuses those images rather than return less precise pixels.
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
 - Data-release files use quantized, dithered compression (see the Images section), so the `fitsrs` fixes above are needed to read real images.
