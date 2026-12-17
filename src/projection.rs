@@ -290,12 +290,16 @@ fn unit(frame: &PixelFrame) -> &str {
     }
 }
 
-/// A two-axis AST frame labeled `x` and `y` for a pixel-like frame.
+/// The AST frame for the pixel frame of a projection, labeled `x` and `y`, as Python's
+/// `_make_ast_frame` builds it.
+///
+/// Python sets the FITS spelling of the frame's unit, and a projection's pixel frame always
+/// has the pixel unit, whose FITS spelling is `pix`.
 fn pixel_ast_frame(frame: &PixelFrame) -> Result<BasicFrame> {
     let mut f = BasicFrameBuilder::new(2).build()?;
     f.set_ident(ident(frame));
-    f.set_unit(1, unit(frame))?;
-    f.set_unit(2, unit(frame))?;
+    f.set_unit(1, "pix")?;
+    f.set_unit(2, "pix")?;
     f.set_label(1, "x")?;
     f.set_label(2, "y")?;
     Ok(f)
@@ -499,6 +503,54 @@ mod tests {
         let (ra0, dec0) = proj.pixel_to_sky(&[36.0], &[48.0]).unwrap();
         assert!(wrap(ra[0] - ra0[0]).abs() < 1e-12);
         assert!((dec[0] - dec0[0]).abs() < 1e-12);
+    }
+
+    #[test]
+    fn grid_frame_set_frames_match_python() {
+        use starlink_ast::frames::FrameRef;
+        // Frames of the FrameSet Python's `as_fits_wcs` builds for each fixture, in order:
+        // (Ident, Domain, units, labels).
+        let sky = (
+            "",
+            "SKY",
+            ["hh:mm:ss.s", "ddd:mm:ss"],
+            ["Right ascension", "Declination"],
+        );
+        let grid = ("", "GRID", ["", ""], ["Axis 1", "Axis 2"]);
+        for (stem, ident) in [
+            (CELL_COADD, "lsst_cells_v2@9813"),
+            (VISIT, "LSSTCam@2025052300201/DETECTOR_118"),
+        ] {
+            let (model, bytes) = load(stem);
+            let archive = open_archive(&bytes).unwrap();
+            let image = Image::from_model(&model.image, &*archive).unwrap();
+            let fs = projection(stem).grid_frame_set(image.bbox()).unwrap();
+            assert_eq!(
+                (fs.nframe(), fs.base_index(), fs.current_index()),
+                (3, 3, 2),
+                "{stem}"
+            );
+            let pixel = (ident, "", ["pix", "pix"], ["x", "y"]);
+            for (index, want) in [(1, pixel), (2, sky), (3, grid)] {
+                let frame = fs.frame(FrameRef::Index(index)).unwrap();
+                let got = (
+                    frame.ident(),
+                    frame.domain(),
+                    [frame.unit(1).unwrap(), frame.unit(2).unwrap()],
+                    [frame.label(1).unwrap(), frame.label(2).unwrap()],
+                );
+                assert_eq!(
+                    got,
+                    (
+                        want.0,
+                        want.1,
+                        want.2.map(String::from),
+                        want.3.map(String::from)
+                    ),
+                    "{stem} frame {index}"
+                );
+            }
+        }
     }
 
     #[test]

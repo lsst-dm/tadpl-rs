@@ -234,7 +234,7 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
 - AST `GRID` coordinates put the first pixel's center at 1, so `GRID → logical` is `ShiftMap(x0 − 1, y0 − 1)`.
   The `A` WCS in the pixel headers (`CRPIX = 1`, `CRVAL = 0` for `yx0 = (0, 0)`) agrees.
   Python's `Transform.as_fits_wcs` builds the GRID-based FrameSet in two steps (`_get_ast_frame_set`, `_prepend_ast_shift`, `_make_ast_frame`).
-  First it makes a two-frame FrameSet: a 2-axis Frame for the input frame (`Ident` from the frame, e.g. `LSSTCam@2025052300201/DETECTOR_118` or `lsst_cells_v2@9813`, units from the frame in FITS form, labels `x`/`y`) joined by the composed mapping to an ICRS SkyFrame.
+  First it makes a two-frame FrameSet: a 2-axis Frame for the input frame (`Ident` from the frame, e.g. `LSSTCam@2025052300201/DETECTOR_118` or `lsst_cells_v2@9813`, units from the frame in FITS form, which for a projection's pixel frame is always `pix`, labels `x`/`y`) joined by the composed mapping to an ICRS SkyFrame.
   Then it adds a `GRID` frame at the base with `ShiftMap(1 − x0, 1 − y0)` and makes it the new base.
   A stored FrameSet's intermediate frames (`IWC` and so on) are collapsed into the mapping, not kept; the Rust equivalent does the same.
 
