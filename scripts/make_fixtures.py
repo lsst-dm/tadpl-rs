@@ -98,10 +98,47 @@ def sky_reference(obj) -> dict | None:
     }
 
 
-def read_zscale_max(path: Path, extname: str) -> float:
-    """Return the largest ``ZSCALE`` of a quantized compressed image HDU."""
+def stored_losslessly(row) -> bool:
+    """Return whether a row holds its tile in ``GZIP_COMPRESSED_DATA``.
+
+    A writer stores a tile of a quantized image there when it cannot quantize it.
+    """
+    return len(row["COMPRESSED_DATA"]) == 0 and len(row["GZIP_COMPRESSED_DATA"]) > 0
+
+
+def quantization_reference(path: Path, extname: str) -> dict:
+    """Describe the quantization of an image HDU for its reference.
+
+    Returns an empty dictionary if the HDU is not a quantized compressed
+    image.  Otherwise ``zscale_max`` is the largest ``ZSCALE``, and
+    ``lossless_tiles``, present only if some tile is stored losslessly in
+    ``GZIP_COMPRESSED_DATA``, holds the array-index bounds of each such tile
+    in the form of the reference's ``bbox``.
+    """
     with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
-        return float(np.max(hdul[extname].data["ZSCALE"]))
+        hdu = hdul[extname]
+        if not hdu.header.get("ZIMAGE") or "ZSCALE" not in hdu.columns.names:
+            return {}
+        header = hdu.header
+        result: dict = {"zscale_max": float(np.max(hdu.data["ZSCALE"]))}
+        if "GZIP_COMPRESSED_DATA" not in hdu.columns.names:
+            return result
+        width, height = header["ZNAXIS1"], header["ZNAXIS2"]
+        tile_width, tile_height = header["ZTILE1"], header["ZTILE2"]
+        tiles_per_row = -(-width // tile_width)
+        tiles = []
+        for index, row in enumerate(hdu.data):
+            if stored_losslessly(row):
+                y, x = divmod(index, tiles_per_row)
+                tiles.append(
+                    {
+                        "y": {"start": y * tile_height, "stop": min((y + 1) * tile_height, height)},
+                        "x": {"start": x * tile_width, "stop": min((x + 1) * tile_width, width)},
+                    }
+                )
+        if tiles:
+            result["lossless_tiles"] = tiles
+        return result
 
 
 def make_reference(obj, tree_json: dict, fits_name: str) -> dict:
@@ -157,7 +194,7 @@ def write_fits(obj, path: Path, compression_options=None):
 
 
 def write_reference(reference: dict, path: Path) -> None:
-    """Write a reference dictionary as JSON (NaN allowed)."""
+    """Write a reference dictionary as JSON, with NaN and infinities allowed."""
     with open(path, "w") as stream:
         json.dump(reference, stream, indent=1)
         stream.write("\n")
@@ -176,9 +213,8 @@ def make_variants(source: Path, fits_dir: Path, reference_dir: Path) -> list[Pat
         if from_file:
             obj = read_archive(path)
         reference = make_reference(obj, tree.model_dump(mode="json"), path.name)
-        if label == "lossy":
-            for name in ("image", "variance"):
-                reference[name]["zscale_max"] = read_zscale_max(path, name.upper())
+        for name in ("image", "variance"):
+            reference[name].update(quantization_reference(path, name.upper()))
         write_reference(reference, reference_dir / f"{path.stem}.json")
         written.append(path)
         return path
@@ -204,6 +240,22 @@ def make_variants(source: Path, fits_dir: Path, reference_dir: Path) -> list[Pat
     path = emit("lossy", {"image": LOSSY, "variance": LOSSY}, prepare=add_zeros, from_file=True)
     with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
         assert hdul["IMAGE"].header["ZQUANTIZ"] == "SUBTRACTIVE_DITHER_2"
+
+    # A tile holding an infinity cannot be quantized, so the writer stores it
+    # losslessly in GZIP_COMPRESSED_DATA; the NaN beside it is stored there too.
+    # The tiles are large enough for every other tile to be quantized.
+    def add_infinity(obj) -> None:
+        obj.variance.array[7, 9] = np.inf
+        obj.variance.array[8, 7] = np.nan
+
+    gzip_tile = LOSSY.model_copy(update={"tile_shape": (6, 6)})
+    path = emit(
+        "gzip-tile", {"image": gzip_tile, "variance": gzip_tile}, prepare=add_infinity, from_file=True
+    )
+    with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
+        for extname, count in (("IMAGE", 0), ("VARIANCE", 1)):
+            assert hdul[extname].header["ZQUANTIZ"] == "SUBTRACTIVE_DITHER_2"
+            assert sum(stored_losslessly(row) for row in hdul[extname].data) == count
     return written
 
 
@@ -240,9 +292,8 @@ def make_float64(source: Path, fits_dir: Path, reference_dir: Path) -> list[Path
                 assert header["ZBITPIX"] == -64
                 assert ("ZSCALE" in hdul[extname].columns.names) == (options is not None)
         reference = make_reference(read_archive(path), tree.model_dump(mode="json"), path.name)
-        if options is not None:
-            for name in ("image", "variance"):
-                reference[name]["zscale_max"] = read_zscale_max(path, name.upper())
+        for name in ("image", "variance"):
+            reference[name].update(quantization_reference(path, name.upper()))
         write_reference(reference, reference_dir / f"{path.stem}.json")
         written.append(path)
     return written

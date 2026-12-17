@@ -44,6 +44,25 @@ pub struct RefPlane {
     pub dtype: String,
     pub values: Vec<Vec<f64>>,
     pub zscale_max: Option<f64>,
+    /// Tiles of a quantized plane that the writer stored losslessly.
+    #[serde(default)]
+    pub lossless_tiles: Vec<RefTile>,
+}
+
+/// Array-index bounds of one tile of a compressed image.
+#[derive(Deserialize)]
+pub struct RefTile {
+    pub y: RefInterval,
+    pub x: RefInterval,
+}
+
+impl RefTile {
+    /// Whether the tile holds the array index `(y, x)`.
+    pub fn contains(&self, y: usize, x: usize) -> bool {
+        let inside =
+            |range: &RefInterval, i: usize| (range.start..range.stop).contains(&(i as i64));
+        inside(&self.y, y) && inside(&self.x, x)
+    }
 }
 
 #[derive(Deserialize)]
@@ -137,8 +156,8 @@ pub fn assert_angles_close(ra: f64, dec: f64, want_ra: f64, want_dec: f64, toler
     );
 }
 
-/// Check a plane against its reference: bit for bit, or within the quantization step of a
-/// quantized plane.
+/// Check a plane against its reference: bit for bit, or within the quantization step in the
+/// quantized tiles of a quantized plane.
 fn check_plane(image: &Image, plane: &RefPlane, what: &str) {
     assert_eq!(image.unit(), plane.unit.as_deref(), "{what} unit");
     let values = match (image.array(), plane.dtype.as_str()) {
@@ -152,8 +171,10 @@ fn check_plane(image: &Image, plane: &RefPlane, what: &str) {
         let want = plane.values[y][x];
         let at = format!("{what}[{y}][{x}]");
         match tolerance {
-            Some(tolerance) => assert_quantized_close(got, want, tolerance, &at),
-            None => assert_bits_eq(got, want, &at),
+            Some(tolerance) if !plane.lossless_tiles.iter().any(|t| t.contains(y, x)) => {
+                assert_quantized_close(got, want, tolerance, &at)
+            }
+            _ => assert_bits_eq(got, want, &at),
         }
     }
 }

@@ -153,6 +153,12 @@ const LAYOUTS: &[Layout] = &[
         DP1_BITS,
     ),
     uint8(
+        "visit_image-1.1.0-dp2-gzip-tile.fits",
+        (16, 16, 2),
+        &[10009, 0],
+        DP2_BITS,
+    ),
+    uint8(
         "visit_image-1.1.0-dp2-lossy.fits",
         (16, 16, 2),
         &[10009, 0],

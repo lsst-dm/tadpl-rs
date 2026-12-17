@@ -395,6 +395,28 @@ mod tests {
     struct RefPlane {
         values: Vec<Vec<f64>>,
         zscale_max: Option<f64>,
+        /// Tiles of a quantized plane that the writer stored losslessly.
+        #[serde(default)]
+        lossless_tiles: Vec<RefTile>,
+    }
+
+    #[derive(Deserialize)]
+    struct RefRange {
+        start: usize,
+        stop: usize,
+    }
+
+    /// Array-index bounds of one tile.
+    #[derive(Deserialize)]
+    struct RefTile {
+        y: RefRange,
+        x: RefRange,
+    }
+
+    impl RefTile {
+        fn contains(&self, y: usize, x: usize) -> bool {
+            (self.y.start..self.y.stop).contains(&y) && (self.x.start..self.x.stop).contains(&x)
+        }
     }
 
     #[derive(Deserialize)]
@@ -583,6 +605,11 @@ mod tests {
         }
     }
 
+    /// Whether two values are equal bit for bit, treating all NaNs as equal.
+    fn bits_eq(got: f64, want: f64) -> bool {
+        got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan())
+    }
+
     /// Assert decoded values equal the reference bit for bit, treating all NaNs as equal.
     ///
     /// Values are compared as `f64`, to which `f32` widens exactly.
@@ -595,14 +622,14 @@ mod tests {
         for ((y, x), &got) in actual.indexed_iter().map(|(ix, v)| ((ix[0], ix[1]), v)) {
             let (got, want): (f64, f64) = (got.into(), expected[y][x]);
             assert!(
-                got.to_bits() == want.to_bits() || (got.is_nan() && want.is_nan()),
+                bits_eq(got, want),
                 "{what}[{y}][{x}]: got {got}, want {want}"
             );
         }
     }
 
     /// Assert decoded values of a quantized plane are within the quantization step of the
-    /// reference.
+    /// reference, and equal to it bit for bit in the tiles stored losslessly.
     ///
     /// Exact zeros are blank pixels and must stay exact.
     fn assert_quantized_close<T: Copy + Into<f64>>(
@@ -614,7 +641,12 @@ mod tests {
         assert_eq!(actual.shape(), [plane.values.len(), plane.values[0].len()]);
         for ((y, x), &got) in actual.indexed_iter().map(|(ix, v)| ((ix[0], ix[1]), v)) {
             let (got, want): (f64, f64) = (got.into(), plane.values[y][x]);
-            if want == 0.0 {
+            if plane.lossless_tiles.iter().any(|t| t.contains(y, x)) {
+                assert!(
+                    bits_eq(got, want),
+                    "{what}[{y}][{x}]: got {got}, want {want}"
+                );
+            } else if want == 0.0 {
                 assert_eq!(got.to_bits(), 0.0f64.to_bits(), "{what}[{y}][{x}]");
             } else {
                 assert!(
@@ -725,6 +757,27 @@ mod tests {
         let bytes = fixture(&format!("{stem}.fits"));
         let archive = FitsArchive::open(&bytes).unwrap();
         let expected = reference(stem);
+        for (name, plane) in [("IMAGE", &expected.image), ("VARIANCE", &expected.variance)] {
+            assert_quantized_close(&f32_image(&archive, name), plane, name);
+        }
+    }
+
+    #[test]
+    fn tiles_stored_in_gzip_compressed_data_read_exactly() {
+        let stem = "visit_image-1.1.0-dp2-gzip-tile";
+        let bytes = fixture(&format!("{stem}.fits"));
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let expected = reference(stem);
+        assert!(expected.image.lossless_tiles.is_empty());
+        let [tile] = expected.variance.lossless_tiles.as_slice() else {
+            panic!("the variance does not have exactly one lossless tile");
+        };
+        let in_tile: Vec<f64> = (tile.y.start..tile.y.stop)
+            .flat_map(|y| (tile.x.start..tile.x.stop).map(move |x| (y, x)))
+            .map(|(y, x)| expected.variance.values[y][x])
+            .collect();
+        assert!(in_tile.contains(&f64::INFINITY));
+        assert!(in_tile.iter().any(|v| v.is_nan()));
         for (name, plane) in [("IMAGE", &expected.image), ("VARIANCE", &expected.variance)] {
             assert_quantized_close(&f32_image(&archive, name), plane, name);
         }

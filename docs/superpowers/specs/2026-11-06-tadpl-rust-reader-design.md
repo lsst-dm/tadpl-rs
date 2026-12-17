@@ -604,6 +604,9 @@ See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown 
 - `fitsrs` master returns quantized `float64` tiles as `f32` (an error of up to 0.255 on a test image of `1e8 + 0.001*i`), and yields no pixels and no error for lossless float64 tiles, because a tile iterator drops decompression errors.
   `tadpl` reads both at double precision through the pinned PR #57 branch, which `float64_tiles_read_at_double_precision` and `quantized_float64_tiles_agree_within_the_quantization_step` in `src/archive/fits.rs` check, and `place_pixels` refuses the missing pixels of a truncated iterator.
   Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: quantized float64 tiles are returned as f32" and "fitsrs: a tile that fails to decompress silently ends the pixel iteration".
+- `fitsrs` without [PR #57](https://github.com/cds-astro/fitsrs/pull/57) returns tiles stored in `GZIP_COMPRESSED_DATA`, which writers use for tiles they cannot quantize, as zeros with no error.
+  `tiles_stored_in_gzip_compressed_data_read_exactly` in `src/archive/fits.rs` guards it with the fixture `visit_image-1.1.0-dp2-gzip-tile`, whose `VARIANCE` has one such tile.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tiles stored in GZIP_COMPRESSED_DATA decode as zeros".
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
   Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: the README does not say variable-length array columns are supported".
