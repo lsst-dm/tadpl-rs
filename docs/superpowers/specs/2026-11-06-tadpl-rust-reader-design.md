@@ -609,6 +609,11 @@ An option in AST for strict unit validation, matching VOUnit or similar, would l
   AST accepts unit names that astropy refuses, since it treats an unknown name as a new base unit, so the crate is more lenient than Python about unrecognized names; a string AST cannot parse at all is refused.
   AST cannot express dimensionless units: it normalizes every pure number to the empty unit and converts the empty unit to nothing.
   astropy reads `""` as dimensionless and a pure number such as `"2"` as dimensionless with that scale, so the crate compares those by scale itself, with astropy's tolerance of a few units of rounding, and the square of `""` is `""`.
-  Python's outcome for these is matched; only the unit strings that mix a number with a name, such as `2 nJy`, go through AST.
+  The numbers matched are those the Python writer emits, plain decimal text such as `100`, `-2`, `1e-18` and `1e+16`, with optional blanks and sign.
+  The scale may be negative or overflow to infinity as in astropy, and a scale of zero, or a square that overflows or underflows, is refused as astropy refuses it.
+  Notations astropy reads only on input, such as `10**2`, `10^2`, `10-2` and `1.5x10+3`, are not ported and are refused with an error naming the string.
+  `inf` and `nan` are not numbers to astropy, and are left to AST, which reads them as unit names.
+  A unit that mixes a number with a name, such as `2 nJy`, goes through AST, which refuses a negative constant there although astropy reads it.
+  The text written for a filled-in dimensionless unit is the exact square, for example `0.010000000000000002` for `0.1`, where astropy would render six digits (`0.01`) when writing.
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.

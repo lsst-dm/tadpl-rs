@@ -9,20 +9,57 @@ use starlink_ast::mappings::UnitMap;
 
 use crate::error::{Error, Result};
 
-/// The scale of a dimensionless unit: one for the empty unit, or the value of a pure number.
+/// The scale of a dimensionless unit, if `unit` is one: one for the empty unit, or the value of
+/// a pure number.
 ///
 /// astropy reads `""` as dimensionless and a number such as `"2"` as dimensionless with that
 /// scale; dimensionless squared is dimensionless, and a number squares to its square.
 /// AST cannot express these: it normalizes every pure number to the empty unit, and refuses to
 /// convert the empty unit to anything, even `"1"`, so they are handled here.
-fn dimensionless_scale(unit: &str) -> Option<f64> {
+///
+/// The number is in the form the Python writer emits (`str(float)`-style or `%g`-style decimal
+/// text), possibly signed, with surrounding blanks.
+/// The scale may be negative or infinite, as in astropy; a scale of zero, which includes a
+/// number that underflows, is an error, as astropy's `sanitize_scale` makes it
+/// (`UnitScaleError`: "cannot create a unit with a scale of 0").
+/// astropy also reads numbers written only on input, such as `10**2`, `10^2`, `10-2` and
+/// `1.5x10+3`; those are refused here with an error naming the string.
+/// `inf` and `nan` are not numbers to astropy, so they are left to AST as unit names.
+fn dimensionless_scale(unit: &str) -> Result<Option<f64>> {
     let unit = unit.trim();
     if unit.is_empty() {
-        return Some(1.0);
+        return Ok(Some(1.0));
     }
-    unit.parse::<f64>()
-        .ok()
-        .filter(|scale| scale.is_finite() && *scale > 0.0)
+    let number_like = unit.starts_with(|c: char| c.is_ascii_digit() || "+-.".contains(c))
+        && unit
+            .chars()
+            .all(|c| c.is_ascii_digit() || "+-.eE*^xX".contains(c));
+    if !number_like {
+        return Ok(None);
+    }
+    match unit.parse::<f64>() {
+        Ok(0.0) => Err(Error::Invalid(format!(
+            "The unit '{unit}' has a scale of zero."
+        ))),
+        Ok(scale) if !scale.is_nan() => Ok(Some(scale)),
+        _ => Err(Error::Invalid(format!(
+            "The unit '{unit}' is a number in a notation this reader does not support."
+        ))),
+    }
+}
+
+/// The square of a dimensionless scale, which astropy computes as a float power.
+///
+/// The power raises `OverflowError` for a finite scale whose square overflows, and the
+/// result must not underflow to zero (`UnitScaleError`).
+fn squared_scale(scale: f64) -> Result<f64> {
+    let square = scale * scale;
+    if (scale.is_finite() && square.is_infinite()) || square == 0.0 {
+        return Err(Error::Invalid(format!(
+            "The square of the unit scale {scale:e} is out of range."
+        )));
+    }
+    Ok(square)
 }
 
 /// Whether `ratio` is one as astropy's unit equality sees it, within four units of rounding.
@@ -52,10 +89,13 @@ fn frame(unit: &str) -> Result<BasicFrame> {
 
 /// The text of the square of `unit`: AST's normalized form for a unit with dimensions.
 pub(crate) fn squared(unit: &str) -> Result<String> {
-    if let Some(scale) = dimensionless_scale(unit) {
-        let square = scale * scale;
+    if let Some(scale) = dimensionless_scale(unit)? {
+        let square = squared_scale(scale)?;
         return Ok(if unit.trim().is_empty() {
             String::new()
+        } else if square.is_infinite() {
+            // Written as a number that overflows to infinity when read back.
+            "1e400".to_string()
         } else if (1e-5..1e15).contains(&square) {
             square.to_string()
         } else {
@@ -73,11 +113,11 @@ pub(crate) fn squared(unit: &str) -> Result<String> {
 /// Dimensionless units compare by scale, as astropy does; see [`dimensionless_scale`].
 pub(crate) fn is_square_of(variance_unit: &str, image_unit: &str) -> Result<bool> {
     match (
-        dimensionless_scale(variance_unit),
-        dimensionless_scale(image_unit),
+        dimensionless_scale(variance_unit)?,
+        dimensionless_scale(image_unit)?,
     ) {
         (Some(variance), Some(image)) => {
-            return Ok(is_effectively_unity(variance / (image * image)));
+            return Ok(is_effectively_unity(variance / squared_scale(image)?));
         }
         (Some(_), None) => {
             frame(image_unit)?;
@@ -167,6 +207,85 @@ mod tests {
         assert!(is_square_of(&four, "2").unwrap(), "{four}");
         let tiny = squared("1e-18").unwrap();
         assert!(is_square_of(&tiny, "1e-18").unwrap(), "{tiny}");
+    }
+
+    /// Outcomes measured with astropy: the scale may be negative or overflow to infinity,
+    /// and a scale that is zero, or becomes zero or infinite when squared, is an error.
+    #[test]
+    fn scale_edge_cases_follow_astropy() {
+        for (variance, image, equal) in [
+            ("4", "-2", true),
+            ("-4", "-2", false),
+            ("-2", "4", false),
+            ("4", " 2 ", true),
+            ("1e400", "1e400", false),
+            ("1e400", "2", false),
+            ("1e200", "1e400", false),
+            ("1e-320", "1e-160", true),
+        ] {
+            assert_eq!(
+                is_square_of(variance, image).unwrap(),
+                equal,
+                "{variance:?} {image:?}"
+            );
+        }
+        for (variance, image) in [
+            ("1e400", "1e200"),
+            ("1e-320", "1e-200"),
+            ("1e-200", "1e-400"),
+            ("0", "0"),
+            ("-0", "2"),
+        ] {
+            assert!(
+                matches!(is_square_of(variance, image), Err(Error::Invalid(_))),
+                "{variance:?} {image:?}"
+            );
+        }
+    }
+
+    /// Notations astropy reads only on input are refused with a message naming the string.
+    #[test]
+    fn input_only_number_notations_are_refused() {
+        for unit in ["10**2", "10^2", "10-2", "1.5x10+3", "2*3"] {
+            let Err(Error::Invalid(message)) = squared(unit) else {
+                panic!("{unit}: expected Error::Invalid");
+            };
+            assert!(message.contains(unit), "{message}");
+            assert!(message.contains("notation"), "{message}");
+            assert!(is_square_of(unit, "2").is_err());
+            assert!(is_square_of("4", unit).is_err());
+        }
+    }
+
+    /// `inf` and `nan` are not numbers to astropy, so AST reads them as unit names.
+    #[test]
+    fn inf_and_nan_are_unit_names() {
+        assert_eq!(squared("inf").unwrap(), "inf**2");
+        assert_eq!(squared("nan").unwrap(), "nan**2");
+    }
+
+    #[test]
+    fn numbers_beside_names_go_through_ast() {
+        assert!(is_square_of("4 nJy**2", "2 nJy").unwrap());
+        assert!(!is_square_of("2 nJy**2", "2 nJy").unwrap());
+        // AST refuses a negative constant beside a name; astropy reads it.
+        assert!(matches!(
+            is_square_of("2 nJy", "-2 nJy"),
+            Err(Error::Ast(_))
+        ));
+    }
+
+    /// astropy reads each text as the scale of the squared unit, which it renders to
+    /// six digits when writing, so the text here is the exact value instead.
+    #[test]
+    fn squared_scales_are_written_exactly() {
+        assert_eq!(squared("0.1").unwrap(), "0.010000000000000002");
+        assert_eq!(squared("-2").unwrap(), "4");
+        assert_eq!(squared("1e8").unwrap(), "1e16");
+        assert_eq!(squared("1e-18").unwrap(), "1.0000000000000001e-36");
+        assert!(squared("1e200").is_err());
+        assert!(squared("1e-200").is_err());
+        assert!(is_square_of(&squared("1e400").unwrap(), "1e400").is_ok());
     }
 
     #[test]
