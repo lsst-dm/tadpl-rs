@@ -1,0 +1,332 @@
+//! Serde models of the JSON tree that Python `tadpl` writes for a masked image.
+//!
+//! The types mirror the Python pydantic models field for field, in the order
+//! Python writes them, so serializing a parsed tree reproduces every field.
+//! Fields the crate does not interpret are held as [`Opaque`] values.
+
+pub mod array;
+pub mod image;
+pub mod mask;
+pub mod masked_image;
+pub mod transform;
+
+use std::fmt;
+
+use serde::de::{self, DeserializeOwned, MapAccess, SeqAccess, Visitor};
+use serde::ser::{SerializeMap, SerializeSeq};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+pub use array::{
+    ArrayData, ArrayReference, ArraySource, InlineArray, Nested, NumberType, PlainArray,
+};
+pub use image::ImageModel;
+pub use mask::{MaskModel, MaskPlaneModel};
+pub use masked_image::{MaskedImageModel, MaskedImageTree};
+pub use transform::{
+    AstMapping, FrameModel, MappingModel, PixelFrame, PointerModel, SkyFrameName,
+    SkyProjectionModel, TransformModel,
+};
+
+use crate::error::{Error, Result};
+
+/// Parse JSON text, including the `NaN` and `Infinity` tokens Python writes.
+pub fn parse_tree<T: DeserializeOwned>(text: &str) -> Result<T> {
+    json5::from_str(text).map_err(|e| Error::Json(e.to_string()))
+}
+
+/// Name and version taken from a schema URL.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SchemaId {
+    /// Schema name, such as `sky_projection`.
+    pub name: String,
+    /// Full version string, such as `1.0.0`.
+    pub version: String,
+    /// Major component of the version.
+    pub major: u64,
+}
+
+/// Split a schema URL's last path segment into name and version at its last `-`.
+pub fn parse_schema_url(url: &str) -> Result<SchemaId> {
+    let segment = url.rsplit('/').next().unwrap_or(url);
+    let (name, version) = segment
+        .rsplit_once('-')
+        .ok_or_else(|| Error::Invalid(format!("schema URL {url:?} has no version")))?;
+    let major = version
+        .split('.')
+        .next()
+        .and_then(|m| m.parse().ok())
+        .ok_or_else(|| Error::Invalid(format!("schema URL {url:?} has a malformed version")))?;
+    Ok(SchemaId {
+        name: name.to_owned(),
+        version: version.to_owned(),
+        major,
+    })
+}
+
+/// A JSON value the crate keeps without interpreting.
+///
+/// It is lossless, tolerates `NaN` and `Infinity`, and preserves key order.
+/// `serde_json::Value` cannot be used because it turns `NaN` into null.
+/// Floats compare bitwise, so a value containing `NaN` equals itself.
+#[derive(Clone, Debug)]
+pub enum Opaque {
+    /// JSON null.
+    Null,
+    /// JSON boolean.
+    Bool(bool),
+    /// Integer that fits in `i64`.
+    Int(i64),
+    /// Integer above `i64::MAX`.
+    UInt(u64),
+    /// Number with a fractional part, an exponent, or a non-finite token.
+    Float(f64),
+    /// JSON string.
+    String(String),
+    /// JSON array.
+    Array(Vec<Opaque>),
+    /// JSON object, with entries in file order.
+    Object(Vec<(String, Opaque)>),
+}
+
+impl PartialEq for Opaque {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Opaque::Null, Opaque::Null) => true,
+            (Opaque::Bool(a), Opaque::Bool(b)) => a == b,
+            (Opaque::Int(a), Opaque::Int(b)) => a == b,
+            (Opaque::UInt(a), Opaque::UInt(b)) => a == b,
+            (Opaque::Float(a), Opaque::Float(b)) => a.to_bits() == b.to_bits(),
+            (Opaque::String(a), Opaque::String(b)) => a == b,
+            (Opaque::Array(a), Opaque::Array(b)) => a == b,
+            (Opaque::Object(a), Opaque::Object(b)) => a == b,
+            _ => false,
+        }
+    }
+}
+
+impl Serialize for Opaque {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        match self {
+            Opaque::Null => serializer.serialize_unit(),
+            Opaque::Bool(v) => serializer.serialize_bool(*v),
+            Opaque::Int(v) => serializer.serialize_i64(*v),
+            Opaque::UInt(v) => serializer.serialize_u64(*v),
+            Opaque::Float(v) => serializer.serialize_f64(*v),
+            Opaque::String(v) => serializer.serialize_str(v),
+            Opaque::Array(items) => {
+                let mut seq = serializer.serialize_seq(Some(items.len()))?;
+                for item in items {
+                    seq.serialize_element(item)?;
+                }
+                seq.end()
+            }
+            Opaque::Object(entries) => {
+                let mut map = serializer.serialize_map(Some(entries.len()))?;
+                for (key, value) in entries {
+                    map.serialize_entry(key, value)?;
+                }
+                map.end()
+            }
+        }
+    }
+}
+
+struct OpaqueVisitor;
+
+impl<'de> Visitor<'de> for OpaqueVisitor {
+    type Value = Opaque;
+
+    fn expecting(&self, f: &mut fmt::Formatter) -> fmt::Result {
+        f.write_str("any JSON value")
+    }
+
+    fn visit_unit<E: de::Error>(self) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::Null)
+    }
+
+    fn visit_none<E: de::Error>(self) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::Null)
+    }
+
+    fn visit_some<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> std::result::Result<Opaque, D::Error> {
+        Opaque::deserialize(deserializer)
+    }
+
+    fn visit_bool<E: de::Error>(self, v: bool) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::Bool(v))
+    }
+
+    fn visit_i64<E: de::Error>(self, v: i64) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::Int(v))
+    }
+
+    fn visit_u64<E: de::Error>(self, v: u64) -> std::result::Result<Opaque, E> {
+        Ok(match i64::try_from(v) {
+            Ok(v) => Opaque::Int(v),
+            Err(_) => Opaque::UInt(v),
+        })
+    }
+
+    fn visit_f64<E: de::Error>(self, v: f64) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::Float(v))
+    }
+
+    fn visit_str<E: de::Error>(self, v: &str) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::String(v.to_owned()))
+    }
+
+    fn visit_string<E: de::Error>(self, v: String) -> std::result::Result<Opaque, E> {
+        Ok(Opaque::String(v))
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> std::result::Result<Opaque, A::Error> {
+        let mut items = Vec::with_capacity(seq.size_hint().unwrap_or(0));
+        while let Some(item) = seq.next_element()? {
+            items.push(item);
+        }
+        Ok(Opaque::Array(items))
+    }
+
+    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> std::result::Result<Opaque, A::Error> {
+        let mut entries = Vec::with_capacity(map.size_hint().unwrap_or(0));
+        while let Some(entry) = map.next_entry()? {
+            entries.push(entry);
+        }
+        Ok(Opaque::Object(entries))
+    }
+}
+
+impl<'de> Deserialize<'de> for Opaque {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        deserializer.deserialize_any(OpaqueVisitor)
+    }
+}
+
+/// Serde default for `min_read_version`, which is 1 when the field is absent.
+pub(crate) fn one() -> u64 {
+    1
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+
+    fn fixtures(schema: &str) -> Vec<(PathBuf, String)> {
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/json")
+            .join(schema);
+        let mut paths: Vec<PathBuf> = fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .collect();
+        paths.sort();
+        paths
+            .into_iter()
+            .map(|p| {
+                let text = fs::read_to_string(&p).unwrap();
+                (p, text)
+            })
+            .collect()
+    }
+
+    fn product_fixtures() -> Vec<(PathBuf, String)> {
+        [
+            "visit_image",
+            "difference_image",
+            "cell_coadd",
+            "masked_image",
+        ]
+        .iter()
+        .flat_map(|s| fixtures(s))
+        .collect()
+    }
+
+    /// Parse `text` as `T`, serialize, re-parse and re-serialize; the two
+    /// serialized strings must match.
+    fn round_trip<T: DeserializeOwned + Serialize>(text: &str, what: &str) {
+        let first: T = parse_tree(text).unwrap_or_else(|e| panic!("{what}: {e}"));
+        let written = json5::to_string(&first).unwrap();
+        let second: T = parse_tree(&written).unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(written, json5::to_string(&second).unwrap(), "{what}");
+    }
+
+    #[test]
+    fn core_nodes_have_no_unknown_fields() {
+        for (path, text) in product_fixtures() {
+            let what = path.display().to_string();
+            let tree: Opaque = parse_tree(&text).unwrap();
+            let Opaque::Object(entries) = tree else {
+                panic!("{what}: not an object");
+            };
+            for (key, value) in entries {
+                let node = json5::to_string(&value).unwrap();
+                match key.as_str() {
+                    "image" | "variance" => {
+                        parse_tree::<ImageModel>(&node)
+                            .unwrap_or_else(|e| panic!("{what} {key}: {e}"));
+                    }
+                    "mask" => {
+                        parse_tree::<MaskModel>(&node)
+                            .unwrap_or_else(|e| panic!("{what} {key}: {e}"));
+                    }
+                    "sky_projection" => {
+                        parse_tree::<SkyProjectionModel>(&node)
+                            .unwrap_or_else(|e| panic!("{what} {key}: {e}"));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        for (path, text) in fixtures("image") {
+            parse_tree::<ImageModel>(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+        for (path, text) in fixtures("mask") {
+            parse_tree::<MaskModel>(&text).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+        for (path, text) in fixtures("transform") {
+            parse_tree::<TransformModel>(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+        for (path, text) in fixtures("sky_projection") {
+            parse_tree::<SkyProjectionModel>(&text)
+                .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        }
+    }
+
+    #[test]
+    fn core_nodes_serialize_back() {
+        for (path, text) in product_fixtures() {
+            let what = path.display().to_string();
+            let Opaque::Object(entries) = parse_tree::<Opaque>(&text).unwrap() else {
+                panic!("{what}: not an object");
+            };
+            for (key, value) in entries {
+                let node = json5::to_string(&value).unwrap();
+                match key.as_str() {
+                    "image" | "variance" => round_trip::<ImageModel>(&node, &what),
+                    "mask" => round_trip::<MaskModel>(&node, &what),
+                    "sky_projection" => round_trip::<SkyProjectionModel>(&node, &what),
+                    _ => {}
+                }
+            }
+        }
+        for (path, text) in fixtures("image") {
+            round_trip::<ImageModel>(&text, &path.display().to_string());
+        }
+        for (path, text) in fixtures("mask") {
+            round_trip::<MaskModel>(&text, &path.display().to_string());
+        }
+        for (path, text) in fixtures("transform") {
+            round_trip::<TransformModel>(&text, &path.display().to_string());
+        }
+        for (path, text) in fixtures("sky_projection") {
+            round_trip::<SkyProjectionModel>(&text, &path.display().to_string());
+        }
+    }
+}

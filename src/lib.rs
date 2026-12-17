@@ -2,6 +2,8 @@
 
 pub mod error;
 pub mod geom;
+pub mod model;
 
 pub use error::{Error, Result};
 pub use geom::{Bbox, Interval};
+pub use model::MaskedImageTree;
