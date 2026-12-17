@@ -311,7 +311,6 @@ mod tests {
     use super::*;
     use crate::archive::open_archive;
     use crate::error::Error;
-    use crate::geom::Bbox;
     use crate::image::Image;
     use crate::model::{MappingModel, MaskedImageModel, PointerModel};
 
@@ -492,15 +491,14 @@ mod tests {
         let archive = open_archive(&bytes).unwrap();
         let proj = projection(CELL_COADD);
         let image = Image::from_model(&model.image, &*archive).unwrap();
-        assert_eq!(image.bbox.start(), [48, 36]);
-        let fs = proj.grid_frame_set(&image.bbox).unwrap();
+        assert_eq!(image.bbox().start(), [48, 36]);
+        let fs = proj.grid_frame_set(image.bbox()).unwrap();
         assert_eq!(fs.nframe(), 3);
         assert_eq!(fs.base().domain(), "GRID");
         let (ra, dec) = fs.tran2(&[1.0], &[1.0], true).unwrap();
         let (ra0, dec0) = proj.pixel_to_sky(&[36.0], &[48.0]).unwrap();
         assert!(wrap(ra[0] - ra0[0]).abs() < 1e-12);
         assert!((dec[0] - dec0[0]).abs() < 1e-12);
-        let _: &Bbox = &image.bbox;
     }
 
     #[test]

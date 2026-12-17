@@ -66,14 +66,13 @@ impl TryFrom<NdArray> for ImageArray {
 }
 
 /// An image with its unit and its place in the parent pixel grid.
+///
+/// The bounding box always has the array's shape.
 #[derive(Clone, Debug)]
 pub struct Image {
-    /// Pixel values.
-    pub array: ImageArray,
-    /// Unit of the values, when the file records one.
-    pub unit: Option<String>,
-    /// Pixel region the array covers.
-    pub bbox: Bbox,
+    array: ImageArray,
+    unit: Option<String>,
+    bbox: Bbox,
 }
 
 impl ImageArray {
@@ -91,6 +90,21 @@ impl ImageArray {
 }
 
 impl Image {
+    /// Pixel values.
+    pub fn array(&self) -> &ImageArray {
+        &self.array
+    }
+
+    /// Unit of the values, when the file records one.
+    pub fn unit(&self) -> Option<&str> {
+        self.unit.as_deref()
+    }
+
+    /// Pixel region the array covers.
+    pub fn bbox(&self) -> &Bbox {
+        &self.bbox
+    }
+
     /// The part of the image inside `bbox`, given in the same pixel coordinates as [`Image::bbox`].
     ///
     /// The result owns a copy of the pixels and has `bbox` as its bounding box.

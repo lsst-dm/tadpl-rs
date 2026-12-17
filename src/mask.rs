@@ -331,8 +331,8 @@ mod json_tests {
             (&model.variance, &reference.variance),
         ] {
             let image = Image::from_model(got, &archive).unwrap();
-            assert_eq!(image.unit.as_deref(), Some(want.unit.as_str()));
-            let ImageArray::F32(a) = &image.array else {
+            assert_eq!(image.unit(), Some(want.unit.as_str()));
+            let ImageArray::F32(a) = image.array() else {
                 panic!("expected F32");
             };
             for ((y, x), &v) in a.indexed_iter() {

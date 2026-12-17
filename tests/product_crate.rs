@@ -4,7 +4,9 @@ use std::fs;
 
 use serde::Deserialize;
 use tadpl::model::{ImageModel, MaskModel, SkyProjectionModel};
-use tadpl::{MaskedImage, MaskedImageTree, check_stamp, open_archive};
+use tadpl::{
+    DataModel, Image, Mask, MaskedImage, MaskedImageTree, SkyProjection, check_stamp, open_archive,
+};
 
 fn one() -> u64 {
     1
@@ -82,7 +84,50 @@ fn product_crate_can_wrap_masked_image() {
         assert_eq!(visit.band, "i", "{path}");
         let direct = MaskedImage::from_bytes(&bytes).unwrap();
         let wrapped: &MaskedImage = visit.as_ref();
-        assert_eq!(wrapped.image.array, direct.image.array, "{path}");
-        assert_eq!(wrapped.mask.array(), direct.mask.array(), "{path}");
+        assert_eq!(wrapped.image().array(), direct.image().array(), "{path}");
+        assert_eq!(wrapped.mask().array(), direct.mask().array(), "{path}");
     }
+}
+
+#[test]
+fn product_crate_can_assemble_masked_image_from_planes() {
+    let path = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/data/fits/visit_image-1.1.0-dp2.fits"
+    );
+    let bytes = fs::read(path).unwrap();
+    let archive = open_archive(&bytes).unwrap();
+    let model = archive.tree().unwrap().parse::<VisitImageModel>().unwrap();
+    let image = Image::from_model(&model.image, &*archive).unwrap();
+    let mask = Mask::from_model(&model.mask, &*archive).unwrap();
+    let variance = Image::from_model(&model.variance, &*archive).unwrap();
+    let projection = SkyProjection::from_model(&model.sky_projection, &*archive).unwrap();
+    let data_model = DataModel {
+        name: "visit_image".into(),
+        version: "1.1.0".into(),
+        known: false,
+    };
+    let assembled = MaskedImage::new(
+        image.clone(),
+        mask.clone(),
+        variance.clone(),
+        Some(projection),
+        data_model.clone(),
+    )
+    .unwrap();
+    let direct = MaskedImage::from_bytes(&bytes).unwrap();
+    assert_eq!(assembled.image().array(), direct.image().array());
+    assert_eq!(assembled.mask().array(), direct.mask().array());
+    assert_eq!(assembled.data_model(), direct.data_model());
+    let corner = tadpl::Bbox::from_shape([2, 2], [0, 0]).unwrap();
+    assert!(
+        MaskedImage::new(
+            image,
+            mask.subset(&corner).unwrap(),
+            variance,
+            None,
+            data_model
+        )
+        .is_err()
+    );
 }

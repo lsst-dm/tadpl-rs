@@ -14,21 +14,73 @@ use crate::version::{DataModel, check_core};
 /// An image with its mask and variance, as stored by any product with a masked-image core.
 ///
 /// Products other than `masked_image` itself open too; their extra content is ignored.
+/// The planes always share one bounding box.
 #[derive(Debug)]
 pub struct MaskedImage {
-    /// The image plane.
-    pub image: Image,
-    /// The mask plane.
-    pub mask: Mask,
-    /// The variance plane.
-    pub variance: Image,
-    /// Sky projection of the pixel grid, when the file records one.
-    pub sky_projection: Option<SkyProjection>,
-    /// The data model the file declares.
-    pub data_model: DataModel,
+    image: Image,
+    mask: Mask,
+    variance: Image,
+    sky_projection: Option<SkyProjection>,
+    data_model: DataModel,
 }
 
 impl MaskedImage {
+    /// Assemble a masked image from its planes.
+    ///
+    /// Fails with [`Error::Invalid`] unless the three planes share one bounding box, or if the
+    /// variance has a unit and the image does not, as Python's `MaskedImage.__init__` does.
+    pub fn new(
+        image: Image,
+        mask: Mask,
+        variance: Image,
+        sky_projection: Option<SkyProjection>,
+        data_model: DataModel,
+    ) -> Result<MaskedImage> {
+        check_planes(&image, &mask, &variance)?;
+        Ok(MaskedImage {
+            image,
+            mask,
+            variance,
+            sky_projection,
+            data_model,
+        })
+    }
+
+    /// The image plane.
+    pub fn image(&self) -> &Image {
+        &self.image
+    }
+
+    /// The mask plane.
+    pub fn mask(&self) -> &Mask {
+        &self.mask
+    }
+
+    /// The variance plane.
+    pub fn variance(&self) -> &Image {
+        &self.variance
+    }
+
+    /// Sky projection of the pixel grid, when the file records one.
+    pub fn sky_projection(&self) -> Option<&SkyProjection> {
+        self.sky_projection.as_ref()
+    }
+
+    /// The data model the file declares.
+    pub fn data_model(&self) -> &DataModel {
+        &self.data_model
+    }
+
+    /// The bounding box shared by the three planes.
+    pub fn bbox(&self) -> &Bbox {
+        self.image.bbox()
+    }
+
+    /// Unit of the image plane, when the file records one.
+    pub fn unit(&self) -> Option<&str> {
+        self.image.unit()
+    }
+
     /// The part of the masked image inside `bbox`, given in the same pixel coordinates as the planes.
     ///
     /// The planes are copied.
@@ -76,19 +128,12 @@ impl MaskedImage {
         let image = Image::from_model(tree.image(), archive)?;
         let variance = Image::from_model(tree.variance(), archive)?;
         let mask = Mask::from_model(tree.mask(), archive)?;
-        check_planes(&image, &mask, &variance)?;
         let sky_projection = tree
             .sky_projection()
             .or(tree.image().sky_projection.as_ref())
             .map(|model| SkyProjection::from_model(model, archive))
             .transpose()?;
-        Ok(MaskedImage {
-            image,
-            mask,
-            variance,
-            sky_projection,
-            data_model,
-        })
+        MaskedImage::new(image, mask, variance, sky_projection, data_model)
     }
 }
 
@@ -99,21 +144,22 @@ impl MaskedImage {
 /// Python also requires the variance unit to be the square of the image unit; units are
 /// strings here, so that check is not made.
 fn check_planes(image: &Image, mask: &Mask, variance: &Image) -> Result<()> {
-    if image.bbox != *mask.bbox() {
+    if image.bbox() != mask.bbox() {
         return Err(Error::Invalid(format!(
             "Image ({}) and mask ({}) bboxes do not agree.",
-            image.bbox,
+            image.bbox(),
             mask.bbox()
         )));
     }
-    if image.bbox != variance.bbox {
+    if image.bbox() != variance.bbox() {
         return Err(Error::Invalid(format!(
             "Image ({}) and variance ({}) bboxes do not agree.",
-            image.bbox, variance.bbox
+            image.bbox(),
+            variance.bbox()
         )));
     }
-    if image.unit.is_none()
-        && let Some(unit) = &variance.unit
+    if image.unit().is_none()
+        && let Some(unit) = variance.unit()
     {
         return Err(Error::Invalid(format!(
             "Image has no units but variance does ({unit})."
@@ -159,6 +205,34 @@ mod tests {
             invalid_message(&shifted_variance),
             "Image ([y=0:16, x=0:16]) and variance ([y=0:16, x=-2:14]) bboxes do not agree."
         );
+    }
+
+    #[test]
+    fn new_checks_the_planes() {
+        let tree = fixture("visit_image/visit_image-1.1.0-dp2.json");
+        let mi = MaskedImage::from_model(&tree, &InlineOnly::new()).unwrap();
+        let rebuilt = MaskedImage::new(
+            mi.image().clone(),
+            mi.mask().clone(),
+            mi.variance().clone(),
+            mi.sky_projection().cloned(),
+            mi.data_model().clone(),
+        )
+        .unwrap();
+        assert_eq!(rebuilt.image().array(), mi.image().array());
+        assert_eq!(rebuilt.bbox(), mi.bbox());
+        assert_eq!(rebuilt.unit(), Some("nJy"));
+        let part = Bbox::from_shape([4, 4], [0, 0]).unwrap();
+        assert!(matches!(
+            MaskedImage::new(
+                mi.image().clone(),
+                mi.mask().subset(&part).unwrap(),
+                mi.variance().clone(),
+                None,
+                mi.data_model().clone(),
+            ),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]

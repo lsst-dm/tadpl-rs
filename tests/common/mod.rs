@@ -135,8 +135,8 @@ pub fn assert_angles_close(ra: f64, dec: f64, want_ra: f64, want_dec: f64, toler
 }
 
 fn check_plane(image: &Image, plane: &RefPlane, lossy: bool, what: &str) {
-    assert_eq!(image.unit, plane.unit, "{what} unit");
-    let ImageArray::F32(array) = &image.array else {
+    assert_eq!(image.unit(), plane.unit.as_deref(), "{what} unit");
+    let ImageArray::F32(array) = image.array() else {
         panic!("{what} is not float32");
     };
     assert_eq!(array.dim(), (plane.values.len(), plane.values[0].len()));
@@ -158,15 +158,15 @@ fn check_plane(image: &Image, plane: &RefPlane, lossy: bool, what: &str) {
 pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected_version: &str) {
     let name = &reference.fits;
     let lossy = reference.image.zscale_max.is_some();
-    assert_eq!(mi.data_model.name, reference.data_model.name, "{name}");
-    assert_eq!(mi.data_model.version, expected_version, "{name}");
+    assert_eq!(mi.data_model().name, reference.data_model.name, "{name}");
+    assert_eq!(mi.data_model().version, expected_version, "{name}");
 
     let bbox = &reference.bbox;
     let expected = [[bbox.y.start, bbox.y.stop], [bbox.x.start, bbox.x.stop]];
     for (what, got) in [
-        ("image", &mi.image.bbox),
-        ("mask", mi.mask.bbox()),
-        ("variance", &mi.variance.bbox),
+        ("image", mi.image().bbox()),
+        ("mask", mi.mask().bbox()),
+        ("variance", mi.variance().bbox()),
     ] {
         let start = got.start();
         let shape = got.shape();
@@ -177,15 +177,20 @@ pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected
         assert_eq!(got, expected, "{name} {what} bbox");
     }
 
-    check_plane(&mi.image, &reference.image, lossy, &format!("{name} image"));
     check_plane(
-        &mi.variance,
+        mi.image(),
+        &reference.image,
+        lossy,
+        &format!("{name} image"),
+    );
+    check_plane(
+        mi.variance(),
         &reference.variance,
         lossy,
         &format!("{name} variance"),
     );
 
-    let planes = mi.mask.planes();
+    let planes = mi.mask().planes();
     assert_eq!(planes.len(), reference.mask.planes.len(), "{name} planes");
     for (got, want) in planes.iter().zip(&reference.mask.planes) {
         match (got, want) {
@@ -202,7 +207,7 @@ pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected
     }
     for want in reference.mask.planes.iter().flatten() {
         let got = mi
-            .mask
+            .mask()
             .get(&want.name)
             .unwrap_or_else(|| panic!("{name}: no plane {}", want.name));
         let bits = &reference.mask.bits[&want.name];
@@ -217,7 +222,7 @@ pub fn check_against_reference(mi: &MaskedImage, reference: &Reference, expected
         }
     }
 
-    match (&mi.sky_projection, &reference.sky) {
+    match (mi.sky_projection(), &reference.sky) {
         (None, None) => {}
         (Some(projection), Some(sky)) => {
             let (ra, dec) = projection.pixel_to_sky(&sky.x, &sky.y).unwrap();
