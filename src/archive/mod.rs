@@ -2,6 +2,8 @@
 
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
+#[cfg(feature = "json")]
+pub(crate) mod json;
 
 use ndarray::{ArrayD, IxDyn};
 use serde::de::DeserializeOwned;
@@ -109,9 +111,14 @@ pub fn open_archive(bytes: &[u8]) -> Result<Box<dyn InputArchive + '_>> {
         ));
     }
     match bytes.iter().find(|b| !b.is_ascii_whitespace()) {
-        Some(b'{') => Err(Error::Unsupported(
-            "JSON archives are not supported yet".into(),
-        )),
+        Some(b'{') => {
+            #[cfg(feature = "json")]
+            return Ok(Box::new(json::JsonArchive::open(bytes)?));
+            #[cfg(not(feature = "json"))]
+            return Err(Error::Unsupported(
+                "this build cannot read JSON archives".into(),
+            ));
+        }
         _ => Err(Error::Invalid("not a FITS file or a JSON document".into())),
     }
 }
@@ -217,7 +224,7 @@ mod tests {
         ));
         assert!(matches!(
             open_archive(b"  {\"a\": 1}"),
-            Err(Error::Unsupported(_))
+            Err(Error::Invalid(_))
         ));
     }
 
