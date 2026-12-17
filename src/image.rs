@@ -194,5 +194,16 @@ mod tests {
         assert_eq!(part, full.slice(ndarray::s![2..9, 3..12]));
         let outside = Bbox::from_shape([100, 100], [y0, x0]);
         assert!(matches!(image.subset(&outside), Err(Error::OutOfBounds(_))));
+        let inverted = Bbox {
+            y: Interval {
+                start: y0 + 5,
+                stop: y0 + 3,
+            },
+            x: bbox.x,
+        };
+        assert!(matches!(
+            image.subset(&inverted),
+            Err(Error::OutOfBounds(_))
+        ));
     }
 }

@@ -33,7 +33,16 @@ impl Interval {
     /// The index range of this interval within a container whose items correspond to `other`.
     ///
     /// Fails with [`Error::OutOfBounds`] unless `other` contains this interval.
+    /// Both intervals must have positive size, as in the Python `Interval`.
     pub fn slice_within(&self, other: &Interval) -> Result<std::ops::Range<usize>> {
+        for interval in [self, other] {
+            if interval.stop <= interval.start {
+                return Err(Error::OutOfBounds(format!(
+                    "Interval must have positive size; got [{}, {})",
+                    interval.start, interval.stop
+                )));
+            }
+        }
         let out_of_bounds = || {
             Error::OutOfBounds(format!(
                 "interval [{}, {}) is not within [{}, {})",
@@ -122,7 +131,18 @@ mod tests {
     fn interval_slice_within_offsets_by_origin() {
         assert_eq!(iv(50, 60).slice_within(&iv(48, 60)).unwrap(), 2..12);
         assert_eq!(iv(48, 60).slice_within(&iv(48, 60)).unwrap(), 0..12);
-        assert_eq!(iv(52, 52).slice_within(&iv(48, 60)).unwrap(), 4..4);
+        assert!(matches!(
+            iv(52, 52).slice_within(&iv(48, 60)),
+            Err(Error::OutOfBounds(_))
+        ));
+        assert!(matches!(
+            iv(5, 3).slice_within(&iv(0, 10)),
+            Err(Error::OutOfBounds(_))
+        ));
+        assert!(matches!(
+            iv(5, 6).slice_within(&iv(10, 10)),
+            Err(Error::OutOfBounds(_))
+        ));
         assert!(matches!(
             iv(47, 60).slice_within(&iv(48, 60)),
             Err(Error::OutOfBounds(_))
