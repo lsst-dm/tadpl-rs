@@ -156,6 +156,19 @@ Where execution departed from the task text below, this list is the record.
 - Task 8b (added): `Image`, `Mask` and `MaskedImage` gain `subset(&Bbox)`, as Python's `__getitem__` with a `Box`, with `Interval`/`Bbox` `contains` and `slice_within` and `Error::OutOfBounds`.
 - Task 9 used ticket DM-57505: `tadpl` 7908e75 and `lsst.images` f969abf on `tickets/DM-57505`, not merged.
 - Task 10 used a DP2 visit image and a DP2 cell coadd supplied by the user; `make_fixtures.py` takes one path per `--real`.
+- Final review fixes (2026-12-17), one line per change:
+  - `Interval` and `Bbox` have private fields, validating constructors and a validating `Deserialize`, with Python's positive-size rule; zero-size planes are refused.
+  - `MaskedImage` requires its three planes to share one box, and the variance to carry no unit when the image has none, as `MaskedImage.__init__` does; `MaskedImage::new` lets product crates build one with that check.
+  - `Image` and `MaskedImage` have private fields and accessors, and every node keeps its `metadata` and `butler_info`.
+  - The archive's schema URL is checked with a port of Python's `ArchiveInfo.from_schema_url` (`urllib.parse` rules included), and every node must carry `schema_version`, as Python requires of trees read from an archive.
+  - Masks are laid out as Python lays them out for every declared integer dtype (`MaskArray`, `MaskSchema`, `MaskPlaneBit`), and the stored chunks are unpacked as `Mask.update` does.
+  - Every array is read through `InputArchive::get_array`, which takes a borrowed `ArrayModel`; the FITS backend refuses inline arrays and the JSON backend references, with Python's messages.
+  - `parse_tree` refuses trees nesting deeper than 128 levels before parsing, so hostile JSON cannot exhaust the stack.
+  - File-sized buffers are reserved fallibly after checked size arithmetic, so an impossible size is `Error::Invalid`, not a panic or an abort.
+  - FITS array sources are parsed with Python's `FITS_SOURCE_REGEX` grammar, with its Unicode `\w` and `\d` classes as generated tables.
+  - The GRID FrameSet's pixel frame has the unit `pix`, as Python sets it, and a test checks every frame's `Ident`, `Domain`, `Unit` and `Label` against Python's.
+  - One table of nodes drives the tests for missing `schema_version`, missing `schema_url` and a too-new `min_read_version` on every node.
+  - MSRV is 1.88, `starlink-ast` is pinned to rev `190f103` in the manifest, backend-dependent tests are gated by feature, and CI runs the tests with no backend, each backend alone, and the MSRV toolchain.
 
 ---
 

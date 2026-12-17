@@ -597,5 +597,8 @@ The archive and model layers do not assume a masked image, so new node types can
 - Data-release files use quantized, dithered compression (see the Images section), so the `fitsrs` fixes above are needed to read real images.
   Decompression problems are still reported and fixed upstream rather than worked around in `tadpl`.
 - The `starlink-ast` port has not yet been exercised on the mapping types in real data-release FrameSets.
+- Python's `MaskedImage` requires the variance unit to be the square of the image unit, and supplies that unit when the variance has none.
+  Units are strings in this crate, so it makes only the check that needs no unit algebra: a variance with a unit beside an image without one is refused.
+  A variance with the wrong unit, or none, is read as stored.
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.
