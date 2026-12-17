@@ -677,7 +677,7 @@ checksum = "3244542535d5de959d90ec55d1b5ff0fd2bb7b1310223907d5f11932847f7b59"
 [[package]]
 name = "starlink-ast"
 version = "0.1.0"
-source = "git+https://github.com/Starlink/starlink-ast-rs#190f103e12360d3ffb7e6ca1a21aff846c71d255"
+source = "git+https://github.com/Starlink/starlink-ast-rs?rev=190f103e12360d3ffb7e6ca1a21aff846c71d255#190f103e12360d3ffb7e6ca1a21aff846c71d255"
 dependencies = [
  "js-sys",
  "levenberg-marquardt",

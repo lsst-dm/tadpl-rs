@@ -18,7 +18,7 @@ Public `from_model` constructors and the `MaskedImageTree` trait let a product c
 The sky projection is rebuilt with the pure-Rust `starlink-ast`.
 Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtures and reference JSON (pixels, mask bits, sky coordinates) that the Rust tests compare against.
 
-**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `bc9616c` on branch `issue-49-pr53`, which is PR #52, the issue #49 fixes and PR #53; see Task 1 Step 2 and Execution notes), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
+**Tech Stack:** Rust 2024 edition (MSRV 1.88, for `let` chains; `starlink-ast` needs 1.87), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `bc9616c` on branch `issue-49-pr53`, which is PR #52, the issue #49 fixes and PR #53; see Task 1 Step 2 and Execution notes), `starlink-ast` (git `Starlink/starlink-ast-rs` at rev `190f103`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
 
 **Spec:** `docs/superpowers/specs/2026-11-06-tadpl-rust-reader-design.md` (in this repository). Read it before any task; it holds the file-format facts this plan cites.
 

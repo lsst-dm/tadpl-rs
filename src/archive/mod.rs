@@ -247,18 +247,22 @@ mod tests {
             "/tests/data/fits/visit_image-1.1.0-dp2.fits"
         );
         let bytes = std::fs::read(path).unwrap();
-        assert_eq!(
-            open_archive(&bytes).unwrap().info().format(),
-            ArchiveFormat::Fits
-        );
+        let fits = open_archive(&bytes).map(|archive| archive.info().format());
+        if cfg!(feature = "fits") {
+            assert_eq!(fits.unwrap(), ArchiveFormat::Fits);
+        } else {
+            assert!(matches!(fits, Err(Error::Unsupported(_))));
+        }
         assert!(matches!(
             open_archive(b"not a tadpl file"),
             Err(Error::Invalid(_))
         ));
-        assert!(matches!(
-            open_archive(b"  {\"a\": 1}"),
-            Err(Error::Invalid(_))
-        ));
+        let json = open_archive(b"  {\"a\": 1}");
+        if cfg!(feature = "json") {
+            assert!(matches!(json, Err(Error::Invalid(_))));
+        } else {
+            assert!(matches!(json, Err(Error::Unsupported(_))));
+        }
     }
 
     #[test]

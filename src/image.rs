@@ -182,6 +182,7 @@ mod tests {
         assert_eq!(ImageArray::try_from(a).unwrap().shape(), [3, 2]);
     }
 
+    #[cfg(feature = "json")]
     #[test]
     fn subset_equals_slice_of_full_array() {
         use crate::archive::json::JsonArchive;

@@ -305,7 +305,7 @@ fn pixel_ast_frame(frame: &PixelFrame) -> Result<BasicFrame> {
     Ok(f)
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "json"))]
 mod tests {
     use std::f64::consts::{PI, TAU};
     use std::fs;
