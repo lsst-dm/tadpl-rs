@@ -15,7 +15,7 @@ use ndarray::{ArrayD, IxDyn};
 
 use super::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource};
 use crate::error::{Error, Result};
-use crate::model::{ArrayReference, ArraySource, PointerModel, parse_schema_url};
+use crate::model::{ArrayReference, ArraySource, NumberType, PointerModel, parse_schema_url};
 
 /// Newest `FMTVER` of the FITS container layout this reader understands.
 const SUPPORTED_FMTVER: i64 = 1;
@@ -113,6 +113,17 @@ pub(crate) struct HduInfo {
     pub ztile: Option<[usize; 2]>,
     /// `(ZNAXIS1, ZNAXIS2)` of a tile-compressed image.
     pub znaxis: Option<[usize; 2]>,
+    /// `BSCALE`, absent when the file does not scale the stored values.
+    pub bscale: Option<f64>,
+    /// `BZERO`, absent when the file does not offset the stored values.
+    pub bzero: Option<f64>,
+}
+
+impl HduInfo {
+    /// Whether `BSCALE` and `BZERO` change the stored values.
+    fn is_scaled(&self) -> bool {
+        self.bscale.is_some_and(|s| s != 1.0) || self.bzero.is_some_and(|z| z != 0.0)
+    }
 }
 
 fn describe<X: Xtension>(index: usize, header: &Header<X>, data_offset: u64) -> Result<HduInfo> {
@@ -146,6 +157,8 @@ fn describe<X: Xtension>(index: usize, header: &Header<X>, data_offset: u64) -> 
         zimage,
         ztile,
         znaxis,
+        bscale: get(header, "BSCALE")?,
+        bzero: get(header, "BZERO")?,
     })
 }
 
@@ -221,10 +234,13 @@ impl<'a> FitsArchive<'a> {
             )));
         }
         let truncated = || Error::Invalid("JSON table extends past the end of the file".into());
-        let descriptor_at = table.data_offset + row * table.naxis1;
-        let descriptor = self
-            .bytes
-            .get(descriptor_at..descriptor_at + 8)
+        let descriptor_at = row
+            .checked_mul(table.naxis1)
+            .and_then(|n| n.checked_add(table.data_offset))
+            .ok_or_else(truncated)?;
+        let descriptor = descriptor_at
+            .checked_add(8)
+            .and_then(|end| self.bytes.get(descriptor_at..end))
             .ok_or_else(truncated)?;
         let field = |range: std::ops::Range<usize>| {
             let raw = i32::from_be_bytes(descriptor[range].try_into().expect("four bytes"));
@@ -232,10 +248,15 @@ impl<'a> FitsArchive<'a> {
                 .map_err(|_| Error::Invalid(format!("negative JSON row descriptor {raw}")))
         };
         let (count, offset) = (field(0..4)?, field(4..8)?);
-        let heap = table.data_offset + table.theap.unwrap_or(table.naxis1 * table.naxis2);
-        let cell = self
-            .bytes
-            .get(heap + offset..heap + offset + count)
+        let heap_offset = match table.theap {
+            Some(theap) => Some(theap),
+            None => table.naxis1.checked_mul(table.naxis2),
+        };
+        let cell = heap_offset
+            .and_then(|n| n.checked_add(table.data_offset))
+            .and_then(|heap| heap.checked_add(offset))
+            .and_then(|start| Some(start..start.checked_add(count)?))
+            .and_then(|range| self.bytes.get(range))
             .ok_or_else(truncated)?;
         String::from_utf8(cell.to_vec())
             .map_err(|e| Error::Invalid(format!("JSON row {row} is not UTF-8: {e}")))
@@ -243,9 +264,15 @@ impl<'a> FitsArchive<'a> {
 
     /// Read an image HDU as a two-dimensional array of its stored values.
     ///
-    /// Integer images are returned as stored, without `BSCALE` and `BZERO`.
+    /// Integer images are returned as stored.
+    /// An image whose `BSCALE` and `BZERO` change the stored values is unsupported.
     pub fn read_image(&self, extname: &str, extver: i64) -> Result<NdArray> {
         let info = self.hdu(extname, extver)?;
+        if info.is_scaled() {
+            return Err(Error::Unsupported(format!(
+                "{extname}: images with BSCALE or BZERO"
+            )));
+        }
         let mut fits = Fits::from_reader(Cursor::new(self.bytes));
         let hdu = fits
             .nth(info.index)
@@ -267,7 +294,10 @@ impl<'a> FitsArchive<'a> {
                 let [width, height] = info.znaxis.ok_or_else(|| {
                     Error::Invalid(format!("{extname}: tile-compressed image has no ZNAXIS1/2"))
                 })?;
-                let (shape, len) = ([height, width], width * height);
+                let len = width.checked_mul(height).ok_or_else(|| {
+                    Error::Invalid(format!("{extname}: image size {width}x{height} overflows"))
+                })?;
+                let shape = [height, width];
                 let BinaryTableData::TileCompressed(pixels) = fits.get_data(&h) else {
                     return Err(Error::Invalid(format!("{extname} is not tile-compressed")));
                 };
@@ -319,6 +349,19 @@ impl InputArchive for FitsArchive<'_> {
         };
         let (extname, extver) = parse_source(source)?;
         let array = self.read_image(&extname, extver)?;
+        let expected = match array {
+            NdArray::U8(_) => NumberType::Uint8,
+            NdArray::I16(_) => NumberType::Int16,
+            NdArray::I32(_) => NumberType::Int32,
+            NdArray::F32(_) => NumberType::Float32,
+            NdArray::F64(_) => NumberType::Float64,
+        };
+        if expected != reference.datatype {
+            return Err(Error::Invalid(format!(
+                "{source} stores {expected:?} but the tree declares {:?}",
+                reference.datatype
+            )));
+        }
         if array.shape() != reference.shape {
             return Err(Error::Invalid(format!(
                 "{source} has shape {:?} but the tree declares {:?}",
@@ -344,7 +387,7 @@ mod tests {
     /// Decoding differs from the reference only by single-precision rounding,
     /// which is far below the half-step error that quantization itself introduces.
     const LOSSY_TOLERANCE_STEPS: f64 = 1.0e-6;
-    use crate::model::{ArraySource, MaskedImageModel, NumberType, parse_schema_url, parse_tree};
+    use crate::model::{ArrayData, MaskedImageModel, PlainArray, parse_tree};
 
     fn fixture(name: &str) -> Vec<u8> {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -563,6 +606,150 @@ mod tests {
         assert!(matches!(archive.read_array(&wrong), Err(Error::Invalid(_))));
         let block = reference(ArraySource::Block(0), vec![16, 16]);
         assert!(matches!(archive.read_array(&block), Err(Error::Invalid(_))));
+    }
+
+    #[test]
+    fn scaled_images_are_unsupported() {
+        for name in [
+            "visit_image-1.1.0-dp2-uncompressed.fits",
+            "visit_image-1.1.0-dp2-tiled.fits",
+        ] {
+            let bytes = fixture(name);
+            for (from, to) in [
+                (
+                    &b"MJDREF  =                  0.0"[..],
+                    &b"BZERO   =                  5.0"[..],
+                ),
+                (
+                    &b"MJDREF  =                  0.0"[..],
+                    &b"BZERO   =                32768"[..],
+                ),
+                (
+                    &b"CDELT2  =                  1.0"[..],
+                    &b"BSCALE  =                  2.0"[..],
+                ),
+            ] {
+                let patched = patch(&bytes, from, to);
+                let archive = FitsArchive::open(&patched).unwrap();
+                assert!(
+                    matches!(archive.read_image("IMAGE", 1), Err(Error::Unsupported(_))),
+                    "{name}: {}",
+                    String::from_utf8_lossy(to)
+                );
+                assert!(archive.read_image("MASK", 1).is_ok());
+            }
+            let identity = patch(
+                &bytes,
+                b"MJDREF  =                  0.0",
+                b"BZERO   =                    0",
+            );
+            let archive = FitsArchive::open(&identity).unwrap();
+            assert!(archive.read_image("IMAGE", 1).is_ok(), "{name}");
+        }
+    }
+
+    #[test]
+    fn read_array_checks_the_declared_datatype() {
+        let bytes = fixture("visit_image-1.1.0-dp2.fits");
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let reference = ArrayReference {
+            source: ArraySource::Name("fits:IMAGE".into()),
+            shape: vec![16, 16],
+            datatype: NumberType::Int32,
+            byteorder: None,
+        };
+        assert!(matches!(
+            archive.read_array(&reference),
+            Err(Error::Invalid(_))
+        ));
+    }
+
+    #[test]
+    fn every_fixture_array_reference_reads() {
+        let mut count = 0;
+        for entry in
+            fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/fits")).unwrap()
+        {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            let archive = FitsArchive::open(&bytes).unwrap();
+            let tree: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
+            let mut references = Vec::new();
+            match &tree.image.data {
+                ArrayData::ReferenceQuantity { value, .. } | ArrayData::Reference(value) => {
+                    references.push(value)
+                }
+                _ => {}
+            }
+            match &tree.variance.data {
+                ArrayData::ReferenceQuantity { value, .. } | ArrayData::Reference(value) => {
+                    references.push(value)
+                }
+                _ => {}
+            }
+            for plane in &tree.mask.data {
+                if let PlainArray::Reference(value) = plane {
+                    references.push(value);
+                }
+            }
+            assert!(!references.is_empty(), "{}", path.display());
+            for reference in references {
+                archive
+                    .read_array(reference)
+                    .unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+                count += 1;
+            }
+        }
+        assert!(count >= 45);
+    }
+
+    #[test]
+    fn header_sizes_that_overflow_are_invalid() {
+        let table = |naxis1, naxis2, theap| HduInfo {
+            index: 0,
+            extname: JSON_EXTNAME.into(),
+            extver: 1,
+            data_offset: 0,
+            naxis1,
+            naxis2,
+            theap,
+            tform1: Some("1PB".into()),
+            zimage: false,
+            ztile: None,
+            znaxis: None,
+            bscale: None,
+            bzero: None,
+        };
+        let archive = |hdu| FitsArchive {
+            bytes: &[0; 64],
+            hdus: vec![hdu],
+            info: ArchiveInfo {
+                format: ArchiveFormat::Fits,
+                schema: parse_schema_url("visit_image-1.0.0").unwrap(),
+            },
+        };
+        // Row offset overflows.
+        assert!(matches!(
+            archive(table(usize::MAX, 2, None)).json_row(1),
+            Err(Error::Invalid(_))
+        ));
+        // The default heap offset overflows.
+        assert!(matches!(
+            archive(table(usize::MAX, 2, None)).json_row(0),
+            Err(Error::Invalid(_))
+        ));
+        // The descriptor sits at the very end of the address space.
+        let mut at_end = table(usize::MAX, 2, Some(0));
+        at_end.data_offset = usize::MAX - 4;
+        assert!(matches!(
+            archive(at_end).json_row(0),
+            Err(Error::Invalid(_))
+        ));
+        // The heap offset overflows.
+        assert!(matches!(
+            archive(table(8, 1, Some(usize::MAX))).json_row(0),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]
