@@ -557,6 +557,27 @@ mod tests {
     }
 
     #[test]
+    fn high_bit_mask_planes_read_exactly() {
+        let bytes = fixture("masked_image-1.0.0-high-bits.fits");
+        let archive = FitsArchive::open(&bytes).unwrap();
+        let NdArray::I32(mask) = archive.read_image("MASK", 1).unwrap() else {
+            panic!("the mask is not int32");
+        };
+        for ((y, x), &value) in mask
+            .into_dimensionality::<ndarray::Ix2>()
+            .unwrap()
+            .indexed_iter()
+        {
+            let expected = match (y, x) {
+                (1, 2) => (1 << 30) | 1,
+                (0, 0) => 1 << 24,
+                _ => 0,
+            };
+            assert_eq!(value, expected, "mask[{y}, {x}]");
+        }
+    }
+
+    #[test]
     fn tiled_fixture_records_its_tile_shape() {
         let bytes = fixture("visit_image-1.1.0-dp2-tiled.fits");
         let archive = FitsArchive::open(&bytes).unwrap();

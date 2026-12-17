@@ -23,6 +23,7 @@ from tadpl.fits import (
     FitsDitherAlgorithm,
     FitsQuantizationOptions,
 )
+from tadpl import Mask, MaskPlane, MaskSchema
 from tadpl.serialization import read_archive
 from tadpl.tests._minify_for_fixtures import minify
 
@@ -32,6 +33,7 @@ PRODUCT_SCHEMAS = ("visit_image", "difference_image", "cell_coadd", "masked_imag
 VARIANT_BASE = "visit_image-1.1.0-dp2"
 PLANE_NAMES = ("image", "mask", "variance")
 SKY_GRID_SIZE = 5
+HIGH_BIT_PLANE_COUNT = 31
 _SCHEMA_URL = re.compile(r"/(?P<name>[a-z_]+)-(?P<version>\d+\.\d+\.\d+)$")
 _DATE_CARD = re.compile(rb"(DATE    = ')\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}(')")
 _FIXED_DATE = b"\\g<1>2000-01-01T00:00:00.000\\g<2>"
@@ -215,6 +217,39 @@ def make_product(source: Path, fits_dir: Path, reference_dir: Path) -> Path:
     return path
 
 
+def make_high_bit_mask(source: Path, fits_dir: Path, reference_dir: Path) -> Path:
+    """Write a masked image whose mask uses every bit of an ``int32`` element.
+
+    The mask has 31 planes, the capacity of one ``int32`` element, with planes
+    ``P30``, ``P24`` and ``P00`` set at a few pixels.  Bits above 24 cannot be
+    represented exactly by a single-precision float.
+    """
+    obj = read_archive(source)
+    schema = MaskSchema(
+        [MaskPlane(f"P{n:02d}", f"Plane {n}") for n in range(HIGH_BIT_PLANE_COUNT)], dtype=np.int32
+    )
+    mask = Mask(schema=schema, bbox=obj.bbox)
+    for plane, (y, x) in (("P30", (1, 2)), ("P00", (1, 2)), ("P24", (0, 0))):
+        boolean = np.zeros(mask.array.shape[:2], dtype=bool)
+        boolean[y, x] = True
+        mask.set(plane, boolean)
+    obj.mask = mask
+    path = fits_dir / f"{source.stem}-high-bits.fits"
+    tree = write_fits(obj, path)
+    reference = make_reference(obj, tree.model_dump(mode="json"), path.name)
+    write_reference(reference, reference_dir / f"{path.stem}.json")
+    expected = np.zeros(mask.array.shape[:2], dtype=np.int32)
+    expected[1, 2] = (1 << 30) | 1
+    expected[0, 0] = 1 << 24
+    with astropy.io.fits.open(path, disable_image_compression=True) as hdul:
+        assert [h.name for h in hdul].count("MASK") == 1
+        header = hdul["MASK"].header
+        assert header["ZCMPTYPE"] == "GZIP_2" and header["ZBITPIX"] == 32
+    with astropy.io.fits.open(path) as hdul:
+        np.testing.assert_array_equal(hdul["MASK"].data, expected)
+    return path
+
+
 def read_tree_json(path: Path) -> dict:
     """Read the main JSON tree from the ``JSON`` HDU of a FITS file."""
     with astropy.io.fits.open(path) as hdul:
@@ -258,6 +293,13 @@ def main() -> None:
         args.images_repo / "tests" / "data" / "schemas" / "visit_image" / f"{VARIANT_BASE}.json",
         fits_dir,
         reference_dir,
+    )
+    variants.append(
+        make_high_bit_mask(
+            args.tadpl_repo / "tests" / "data" / "schemas" / "masked_image" / "masked_image-1.0.0.json",
+            fits_dir,
+            reference_dir,
+        )
     )
     reals = [make_real(real, fits_dir, reference_dir) for real in args.real]
     print(
