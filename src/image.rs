@@ -89,7 +89,34 @@ pub(crate) fn checked_bbox(shape: [usize; 2], yx0: [i64; 2]) -> Result<Bbox> {
     Ok(Bbox::from_shape(shape, yx0))
 }
 
+impl ImageArray {
+    /// A copy of the rows and columns in the given index ranges.
+    fn slice(&self, [y, x]: [std::ops::Range<usize>; 2]) -> ImageArray {
+        let window = ndarray::s![y, x];
+        match self {
+            ImageArray::U8(a) => ImageArray::U8(a.slice(window).to_owned()),
+            ImageArray::I16(a) => ImageArray::I16(a.slice(window).to_owned()),
+            ImageArray::I32(a) => ImageArray::I32(a.slice(window).to_owned()),
+            ImageArray::F32(a) => ImageArray::F32(a.slice(window).to_owned()),
+            ImageArray::F64(a) => ImageArray::F64(a.slice(window).to_owned()),
+        }
+    }
+}
+
 impl Image {
+    /// The part of the image inside `bbox`, given in the same pixel coordinates as [`Image::bbox`].
+    ///
+    /// The result owns a copy of the pixels and has `bbox` as its bounding box.
+    /// Fails with [`Error::OutOfBounds`] unless the image's box contains `bbox`.
+    pub fn subset(&self, bbox: &Bbox) -> Result<Image> {
+        let ranges = bbox.slice_within(&self.bbox)?;
+        Ok(Image {
+            array: self.array.slice(ranges),
+            unit: self.unit.clone(),
+            bbox: *bbox,
+        })
+    }
+
     /// Build an image from its model, reading referenced arrays from `archive`.
     pub fn from_model(model: &ImageModel, archive: &dyn InputArchive) -> Result<Image> {
         let (nd, unit) = match &model.data {
@@ -131,5 +158,41 @@ mod tests {
             Err(Error::Invalid(_))
         ));
         assert_eq!(checked_bbox([2, 3], [1, 2]).unwrap().shape(), [2, 3]);
+    }
+
+    #[test]
+    fn subset_equals_slice_of_full_array() {
+        use crate::archive::json::JsonArchive;
+        use crate::geom::Interval;
+        use crate::model::MaskedImageModel;
+
+        let bytes = std::fs::read(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/tests/data/json/visit_image/visit_image-1.1.0-dp2.json"
+        ))
+        .unwrap();
+        let archive = JsonArchive::open(&bytes).unwrap();
+        let model: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
+        let image = Image::from_model(&model.image, &archive).unwrap();
+        let [y0, x0] = image.bbox.start();
+        let bbox = Bbox {
+            y: Interval {
+                start: y0 + 2,
+                stop: y0 + 9,
+            },
+            x: Interval {
+                start: x0 + 3,
+                stop: x0 + 12,
+            },
+        };
+        let sub = image.subset(&bbox).unwrap();
+        assert_eq!(sub.bbox, bbox);
+        assert_eq!(sub.unit, image.unit);
+        let (ImageArray::F32(full), ImageArray::F32(part)) = (&image.array, &sub.array) else {
+            panic!("expected F32");
+        };
+        assert_eq!(part, full.slice(ndarray::s![2..9, 3..12]));
+        let outside = Bbox::from_shape([100, 100], [y0, x0]);
+        assert!(matches!(image.subset(&outside), Err(Error::OutOfBounds(_))));
     }
 }

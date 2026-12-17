@@ -32,6 +32,9 @@ pub enum Error {
     /// The file is malformed.
     #[error("invalid file: {0}")]
     Invalid(String),
+    /// A requested region is not inside the object it is taken from.
+    #[error("out of bounds: {0}")]
+    OutOfBounds(String),
     /// An I/O operation failed.
     #[error(transparent)]
     Io(#[from] std::io::Error),

@@ -4,6 +4,7 @@ use std::io::Read;
 
 use crate::archive::{InputArchive, open_archive};
 use crate::error::Result;
+use crate::geom::Bbox;
 use crate::image::Image;
 use crate::mask::Mask;
 use crate::model::{MaskedImageModel, MaskedImageTree};
@@ -28,6 +29,21 @@ pub struct MaskedImage {
 }
 
 impl MaskedImage {
+    /// The part of the masked image inside `bbox`, given in the same pixel coordinates as the planes.
+    ///
+    /// The planes are copied.
+    /// The sky projection and data model carry over unchanged because pixel coordinates are absolute.
+    /// Fails with [`Error::OutOfBounds`](crate::Error::OutOfBounds) unless every plane's box contains `bbox`.
+    pub fn subset(&self, bbox: &Bbox) -> Result<MaskedImage> {
+        Ok(MaskedImage {
+            image: self.image.subset(bbox)?,
+            mask: self.mask.subset(bbox)?,
+            variance: self.variance.subset(bbox)?,
+            sky_projection: self.sky_projection.clone(),
+            data_model: self.data_model.clone(),
+        })
+    }
+
     /// Read a FITS or JSON file held in memory.
     pub fn from_bytes(bytes: &[u8]) -> Result<MaskedImage> {
         let archive = open_archive(bytes)?;

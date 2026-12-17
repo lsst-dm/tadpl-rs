@@ -87,6 +87,19 @@ impl Mask {
         &self.bbox
     }
 
+    /// The part of the mask inside `bbox`, given in the same pixel coordinates as [`Mask::bbox`].
+    ///
+    /// The result owns a copy of the pixels, has `bbox` as its bounding box and keeps the schema.
+    /// Fails with [`Error::OutOfBounds`] unless the mask's box contains `bbox`.
+    pub fn subset(&self, bbox: &Bbox) -> Result<Mask> {
+        let [y, x] = bbox.slice_within(&self.bbox)?;
+        Ok(Mask {
+            array: self.array.slice(s![y, x, ..]).to_owned(),
+            schema: self.schema.clone(),
+            bbox: *bbox,
+        })
+    }
+
     /// Whether the named plane is set at each pixel, or `None` for an unknown plane.
     pub fn get(&self, name: &str) -> Option<Array2<bool>> {
         let (byte, bit) = self.schema.bit(name)?;
@@ -328,6 +341,41 @@ mod json_tests {
                 assert!(v.to_bits() == w.to_bits() || (v.is_nan() && w.is_nan()));
             }
         }
+    }
+
+    #[test]
+    fn subset_matches_slice_of_every_plane() {
+        use crate::geom::Interval;
+
+        let bytes = std::fs::read(FIXTURE).unwrap();
+        let archive = JsonArchive::open(&bytes).unwrap();
+        let model: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
+        let mask = Mask::from_model(&model.mask, &archive).unwrap();
+        let [y0, x0] = mask.bbox().start();
+        let bbox = Bbox {
+            y: Interval {
+                start: y0 + 2,
+                stop: y0 + 9,
+            },
+            x: Interval {
+                start: x0 + 3,
+                stop: x0 + 12,
+            },
+        };
+        let sub = mask.subset(&bbox).unwrap();
+        assert_eq!(sub.bbox(), &bbox);
+        assert_eq!(sub.planes(), mask.planes());
+        assert_eq!(sub.array().dim().2, mask.array().dim().2);
+        let mut names = 0;
+        for plane in mask.planes().iter().flatten() {
+            let full = mask.get(&plane.name).unwrap();
+            let part = sub.get(&plane.name).unwrap();
+            assert_eq!(part, full.slice(s![2..9, 3..12]));
+            names += 1;
+        }
+        assert!(names > 0);
+        let outside = Bbox::from_shape([100, 100], [y0, x0]);
+        assert!(matches!(mask.subset(&outside), Err(Error::OutOfBounds(_))));
     }
 
     #[test]
