@@ -36,7 +36,8 @@ Revisions checked, as of 2026-12-17:
 ### [Open for upstream](#open-for-upstream)
 
 - [fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55](#fitsrs-subtractive_dither_2-zero-marker-pixels-decode-to-zzero-since-pr-55)
-- [fitsrs: tile-compressed float64 images are yielded as f32](#fitsrs-tile-compressed-float64-images-are-yielded-as-f32)
+- [fitsrs: quantized float64 tiles are returned as f32](#fitsrs-quantized-float64-tiles-are-returned-as-f32)
+- [fitsrs: a tile that fails to decompress silently ends the pixel iteration](#fitsrs-a-tile-that-fails-to-decompress-silently-ends-the-pixel-iteration)
 - [fitsrs: the README does not say variable-length array columns are supported](#fitsrs-the-readme-does-not-say-variable-length-array-columns-are-supported)
 - [starlink-ast: no public way to normalize or validate a unit string](#starlink-ast-no-public-way-to-normalize-or-validate-a-unit-string)
 - [starlink-ast: unknown unit names are accepted as new base units](#starlink-ast-unknown-unit-names-are-accepted-as-new-base-units)
@@ -69,7 +70,6 @@ Revisions checked, as of 2026-12-17:
 - [fitsrs: tile-compressed integers were scaled through f32](#fitsrs-tile-compressed-integers-were-scaled-through-f32)
 - [fitsrs: float de-quantization in f64 and a fused multiply-add for ZSCALE and ZZERO](#fitsrs-float-de-quantization-in-f64-and-a-fused-multiply-add-for-zscale-and-zzero)
 
-
 ## Open for upstream
 
 ### fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55
@@ -92,15 +92,28 @@ Revisions checked, as of 2026-12-17:
   > Patch 1 of the #49 comment had `return 0.0;`.
   > With that restored, the lossy `ZBITPIX = -32` RICE_1 + `SUBTRACTIVE_DITHER_2` DP2 files read bit for bit as astropy reads them, and a regression test should check a zero-marker pixel in a tile whose `ZZERO` is not zero.
 
-### fitsrs: tile-compressed float64 images are yielded as f32
+### fitsrs: quantized float64 tiles are returned as f32
 
-- Location: `src/hdu/data/bintable/tile_compressed/pixels.rs:695` at `07481d8`, `impl Iterator for It<R, F64Keywords>`, whose `type Item = (usize, f32)`; `F64Keywords::unquantize` returns `f32` (`tile_compressed/mod.rs:95`).
+- Location: `src/hdu/data/bintable/tile_compressed/mod.rs` at `07481d8`, `F64Keywords::unquantize` (line 95), which computes `value.mul_add(self.scale, self.zero) as f32`; and `src/hdu/data/bintable/tile_compressed/pixels.rs:695`, `impl Iterator for It<R, F64Keywords>`, whose `type Item = (usize, f32)`.
   The same holds on the pinned branch.
-- Observed: a `ZBITPIX = -64` tile-compressed image loses double precision on decode.
-- Consequence: `tadpl` would return less precise pixels than Python, so it refuses these images.
-- Handled in: `src/archive/fits.rs`, the `TiledPixels::F64` arm of the tiled-image read, returns `Error::Unsupported("tile-compressed float64 images")`.
-- Status: not reported.
+- Observed: a quantized `ZBITPIX = -64` image is de-quantized in `f64` and then narrowed to `f32`.
+  Measured against master `07481d8` on a 16 by 16 float64 image of `1e8 + 0.001*i`, `RICE_1` with a quantization step of 0.001: astropy reads it back within 0.000255, and fitsrs yields 100000000.0 for all 256 pixels, an error of up to 0.255.
+- Consequence: `tadpl` would return values far less precise than Python's.
+- Handled in: `src/archive/fits.rs`, `FitsArchive::read_array`, whose `TiledPixels::F64` arm returns `Error::Unsupported("tile-compressed float64 images")`.
+- Status: not yet reported; a draft report has been written for the user.
   The fitsrs issue list (read 2026-12-17, all states) has no issue or pull request about it.
+
+### fitsrs: a tile that fails to decompress silently ends the pixel iteration
+
+- Location: `src/hdu/data/bintable/tile_compressed/pixels.rs` at `07481d8`: each tile iterator's `next` ends its `jump_to_location(...)` call with `.ok()?` (lines 308, 409, 510, 663 and 816), which turns an error into the end of iteration.
+  `decompress_tile` (line 198) returns an error for a GZIP tile whose width is not 1, 2 or 4 bytes per pixel (lines 214-218).
+- Observed: a lossless float64 tile (`GZIP_2`, 8 bytes per pixel) decompresses to an error, which `next` drops, so the iterator yields no pixels and no error.
+  The same happens for a decompression error in any tile of any pixel type.
+  Measured against `07481d8`.
+- Consequence: a caller that does not count the pixels takes a truncated or empty image for a complete one.
+- Handled in: `src/archive/fits.rs`, `place_pixels`, refuses missing pixels as `Error::Invalid`, so a truncated iterator is caught for the integer and `f32` images the crate reads.
+  Compressed float64 images are refused as unsupported before the pixels are placed (`FitsArchive::read_array`).
+- Status: not yet reported; a draft report has been written for the user.
 
 ### fitsrs: the README does not say variable-length array columns are supported
 
@@ -128,12 +141,14 @@ Revisions checked, as of 2026-12-17:
 - Location: `crates/starlink-ast/src/units/parser.rs:699`, "Branch H: unknown user-defined unit", at `190f103`; C `reference/starlink-ast/src/unit.c:4147-4173` and the documentation at line 5519.
 - Observed: any name AST does not know becomes a base unit, so `foo` and `nJyy` parse and normalize to themselves.
   Strings astropy refuses are accepted.
-  `inf` and `nan` are read as pure numbers: both normalize to the empty string (`scan_double`, `units/mod.rs:72`; C `unit.c:5942`).
+  A bare `inf` or `nan` is read as a pure number: it normalizes to the empty string (`scan_double`, `units/mod.rs:72`; C `unit.c:5942`).
   The Rust port and C behave the same for all of these except one: converting `inf` to `2*(inf)` gives no mapping in C and a mapping in the port (checked with `pyast` and with the port at `190f103`).
   The cause was not traced.
 - Consequence: the crate is more lenient than Python about unit names, and the check that `src/units.rs` makes cannot catch a typo.
 - Handled in: `src/units.rs`, `is_square_of` and `squared`, which refuse only strings AST cannot parse.
-  The comment on `dimensionless_scale` in `src/units.rs` says `inf` and `nan` are left to AST as unit names; AST reads them as numbers.
+  End to end the crate accepts `inf` and `nan` (any case, and `infinity`) as unit names, although astropy refuses them with a `ValueError` in both the `vounit` and the default format: an image unit `inf` with a variance unit `inf**2` reads, a variance unit `inf` is refused as not the square, and a missing variance unit becomes `inf**2`.
+  The behavior is pinned by `inf_and_nan_are_accepted_as_unit_names` in `src/units.rs` and `inf_and_nan_units_are_accepted_as_names` in `tests/masked_image.rs`.
+  It differs from Python, which would refuse the file; the crate keeps it until AST can validate strictly.
 - Request: an option for strict validation against VOUnit or a similar list, for the crate to refuse what Python refuses.
   The user wants to consider whether to ask for this.
 - Status: not reported.

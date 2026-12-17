@@ -217,3 +217,36 @@ fn missing_variance_unit_beside_an_empty_image_unit_is_empty() {
     .unwrap();
     assert_eq!(mi.variance().unit(), Some(""));
 }
+
+#[test]
+fn inf_and_nan_units_are_accepted_as_names() {
+    // astropy refuses these as units; the reader treats them as unit names.
+    for name in ["inf", "nan"] {
+        let mi = read_edited(|t| {
+            t.replace("\"unit\": \"nJy\"", &format!("\"unit\": \"{name}\""))
+                .replace("\"unit\": \"nJy**2\"", &format!("\"unit\": \"{name}**2\""))
+        })
+        .unwrap();
+        assert_eq!(mi.image().unit(), Some(name));
+        assert_eq!(mi.variance().unit(), Some(format!("{name}**2").as_str()));
+
+        let message = invalid_message(read_edited(|t| {
+            t.replace("\"unit\": \"nJy\"", &format!("\"unit\": \"{name}\""))
+                .replace("\"unit\": \"nJy**2\"", &format!("\"unit\": \"{name}\""))
+        }));
+        assert_eq!(
+            message,
+            format!("Variance unit ({name}) should be the square of the image unit ({name}).")
+        );
+
+        let filled = read_edited(|t| {
+            without_unit(&t, "\"unit\": \"nJy**2\"")
+                .replace("\"unit\": \"nJy\"", &format!("\"unit\": \"{name}\""))
+        })
+        .unwrap();
+        assert_eq!(
+            filled.variance().unit(),
+            Some(format!("{name}**2").as_str())
+        );
+    }
+}

@@ -24,7 +24,8 @@ use crate::error::{Error, Result};
 /// (`UnitScaleError`: "cannot create a unit with a scale of 0").
 /// astropy also reads numbers written only on input, such as `10**2`, `10^2`, `10-2` and
 /// `1.5x10+3`; those are refused here with an error naming the string.
-/// `inf` and `nan` are not numbers to astropy, so they are left to AST as unit names.
+/// `inf` and `nan` are not numbers to astropy, which refuses them as units; they are left to AST,
+/// which accepts them as unit names, as it does any unknown name.
 fn dimensionless_scale(unit: &str) -> Result<Option<f64>> {
     let unit = unit.trim();
     if unit.is_empty() {
@@ -257,11 +258,21 @@ mod tests {
         }
     }
 
-    /// `inf` and `nan` are not numbers to astropy, so AST reads them as unit names.
+    /// astropy refuses `inf` and `nan` as units.
+    /// Here they are accepted as unit names, whatever their case, and compared like any other
+    /// name; AST's `NormUnit` of a bare `inf` is empty, but the square of one is `inf**2`.
     #[test]
-    fn inf_and_nan_are_unit_names() {
-        assert_eq!(squared("inf").unwrap(), "inf**2");
-        assert_eq!(squared("nan").unwrap(), "nan**2");
+    fn inf_and_nan_are_accepted_as_unit_names() {
+        for name in ["inf", "nan", "INF", "infinity"] {
+            let square = format!("{name}**2");
+            assert_eq!(squared(name).unwrap(), square);
+            assert!(is_square_of(&square, name).unwrap(), "{name}");
+            assert!(!is_square_of(name, name).unwrap(), "{name}");
+            assert!(!is_square_of(&square, "nJy").unwrap(), "{name}");
+        }
+        assert!(!is_square_of("inf", "nan").unwrap());
+        // A sign makes it a number beside a name, which AST cannot parse here.
+        assert!(squared("-inf").is_err());
     }
 
     #[test]

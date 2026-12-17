@@ -598,8 +598,8 @@ See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown 
   Entries: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55" and the resolved fitsrs entries; on 2026-12-17 master merged PRs #52, #53 and #55, and the crate stays pinned until the zero-marker regression in #55 is fixed.
 - `fitsrs` returns tile-compressed integer pixels after scaling them through `f32` unless [PR #53](https://github.com/cds-astro/fitsrs/pull/53) is applied, which loses bits above 2^24; `tadpl` packs 31 mask planes into each `int32` element.
   Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed integers were scaled through f32" (merged as PR #53).
-- `fitsrs` yields `f32` values for tile-compressed `float64` images, so `tadpl` refuses those images rather than return less precise pixels.
-  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed float64 images are yielded as f32".
+- `fitsrs` returns quantized `float64` tiles as `f32` (an error of up to 0.255 on a test image of `1e8 + 0.001*i`), and yields no pixels and no error for lossless float64 tiles, because a tile iterator drops decompression errors; `tadpl` refuses compressed `float64` images, and `place_pixels` catches a truncated iterator.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: quantized float64 tiles are returned as f32" and "fitsrs: a tile that fails to decompress silently ends the pixel iteration".
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
   Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: the README does not say variable-length array columns are supported".
@@ -617,7 +617,7 @@ See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown 
   The numbers matched are those the Python writer emits, plain decimal text such as `100`, `-2`, `1e-18` and `1e+16`, with optional blanks and sign.
   The scale may be negative or overflow to infinity as in astropy, and a scale of zero, or a square that overflows or underflows, is refused as astropy refuses it.
   Notations astropy reads only on input, such as `10**2`, `10^2`, `10-2` and `1.5x10+3`, are not ported and are refused with an error naming the string.
-  `inf` and `nan` are not numbers to astropy, and are left to AST, which reads them as unit names.
+  `inf` and `nan` are not numbers to astropy, which refuses them as units; the crate accepts them as unit names, as AST does for any unknown name, so an image unit `inf` needs a variance unit `inf**2` and a missing variance unit becomes `inf**2`.
   A unit that mixes a number with a name, such as `2 nJy`, goes through AST, which refuses a negative constant there although astropy reads it.
   The text written for a filled-in dimensionless unit is the exact square, for example `0.010000000000000002` for `0.1`, where astropy would render six digits (`0.01`) when writing.
   Entries: [docs/upstream-issues.md](../../upstream-issues.md), the `starlink-ast` entries (unit normalization, strict validation, dimensionless scales, negative constants, and the two settled here).
