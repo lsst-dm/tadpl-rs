@@ -14,8 +14,8 @@
 //!
 //! Whether source strings may hold Unicode is an open question, because the JSON tree allows
 //! Unicode and an HDF5 backend may too.
-//! It is tracked in `docs/upstream-issues.md`, under "tadpl: the FITS source grammar uses
-//! Unicode character classes".
+//! It is tracked in `docs/upstream-issues.md`, under "tadpl: FITS_SOURCE_REGEX uses Unicode
+//! character classes".
 
 use crate::error::{Error, Result, py_repr};
 

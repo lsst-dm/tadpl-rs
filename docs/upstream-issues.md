@@ -19,7 +19,7 @@ When you add an entry, head it with the package name and a one-line statement of
 
 Put a new entry in "Open for upstream" unless you can name the upstream change that fixes it ("Resolved upstream") or the reason it will not be fixed ("Addressed here, not going upstream").
 When an entry moves between sections, say in the entry what moved it, an upstream commit or a decision, because the section alone does not record why.
-Where this file says a location could not be verified, nothing was read at that place.
+Where an entry says a location was not found or not traced, nothing was read at that place.
 
 Revisions checked, as of 2026-12-17:
 
@@ -41,6 +41,7 @@ Revisions checked, as of 2026-12-17:
 - [fitsrs: the README does not say variable-length array columns are supported](#fitsrs-the-readme-does-not-say-variable-length-array-columns-are-supported)
 - [starlink-ast: no public way to normalize or validate a unit string](#starlink-ast-no-public-way-to-normalize-or-validate-a-unit-string)
 - [starlink-ast: unknown unit names are accepted as new base units](#starlink-ast-unknown-unit-names-are-accepted-as-new-base-units)
+- [starlink-ast-rs: converting inf to 2*(inf) gives a mapping, where C gives none](#starlink-ast-rs-converting-inf-to-2inf-gives-a-mapping-where-c-gives-none)
 - [starlink-ast: a dimensionless unit with a scale cannot be expressed](#starlink-ast-a-dimensionless-unit-with-a-scale-cannot-be-expressed)
 - [starlink-ast: a negative constant beside a unit name is refused](#starlink-ast-a-negative-constant-beside-a-unit-name-is-refused)
 - [json5: no nesting limit, so deep input overflows the stack](#json5-no-nesting-limit-so-deep-input-overflows-the-stack)
@@ -74,21 +75,20 @@ Revisions checked, as of 2026-12-17:
 
 ### fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55
 
-- Location: `src/hdu/data/bintable/tile_compressed/mod.rs` at `07481d8`, `F32Keywords::unquantize` (lines 119-120) and `F64Keywords::unquantize` (lines 160-161).
+- Location: `src/hdu/data/bintable/tile_compressed/mod.rs` at `07481d8`, `F64Keywords::unquantize` (lines 119-120) and `F32Keywords::unquantize` (lines 160-161).
   The `ZERO_VALUE` branch of the `SubtractiveDither2` arm is the expression `0.0`, where the fix proposed in [issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) was `return 0.0;`.
 - Observed: the `0.0` is not returned but flows into `value.mul_add(self.scale, self.zero)`, so a zero-marker pixel decodes to the tile's `ZZERO`.
-  The coordinator reproduced it with this crate's tests at `dd2c31f` (the merge of [PR #55](https://github.com/cds-astro/fitsrs/pull/55)) and at `07481d8`: `lossy_images_agree_within_the_quantization_step` fails because `IMAGE[0][0]` reads as 54912108.0.
-  With `return 0.0;` restored on master, every test passes.
-  The lines were read again in this session at `07481d8` and show the expression form.
+  Reproduction: build this crate's tests against fitsrs at `dd2c31f` (the merge of [PR #55](https://github.com/cds-astro/fitsrs/pull/55)) or at `07481d8`.
+  `lossy_images_agree_within_the_quantization_step` fails because `IMAGE[0][0]` reads as 54912108.0, and with `return 0.0;` restored every test passes.
 - Consequence: pixels astropy writes as exact zero in a quantized, dithered image come back as a large offset.
   The crate cannot move from the pinned branch to master until this is fixed.
 - Handled in: the pinned branch `bc9616c` has `return 0.0;` (commit `4febbf7`), so the crate is unaffected; `Cargo.toml` carries the pin.
   After the fix the crate can depend on the public repository, which also lets CI fetch it.
-- Status: not reported.
-  Draft for the issue or a pull request:
+- Status: not yet reported.
+  Suggested text for a report:
 
   > After #55 a `SUBTRACTIVE_DITHER_2` zero-marker pixel decodes to `ZZERO` instead of 0.0.
-  > In `F32Keywords::unquantize` and `F64Keywords::unquantize` (`src/hdu/data/bintable/tile_compressed/mod.rs`, at 07481d8) the `if value == ZERO_VALUE` branch is now the expression `0.0`, so it feeds `value.mul_add(self.scale, self.zero)` and the result is `ZZERO`.
+  > In `F64Keywords::unquantize` and `F32Keywords::unquantize` (`src/hdu/data/bintable/tile_compressed/mod.rs`, at 07481d8) the `if value == ZERO_VALUE` branch is now the expression `0.0`, so it feeds `value.mul_add(self.scale, self.zero)` and the result is `ZZERO`.
   > Patch 1 of the #49 comment had `return 0.0;`.
   > With that restored, the lossy `ZBITPIX = -32` RICE_1 + `SUBTRACTIVE_DITHER_2` DP2 files read bit for bit as astropy reads them, and a regression test should check a zero-marker pixel in a tile whose `ZZERO` is not zero.
 
@@ -100,7 +100,7 @@ Revisions checked, as of 2026-12-17:
   Measured against master `07481d8` on a 16 by 16 float64 image of `1e8 + 0.001*i`, `RICE_1` with a quantization step of 0.001: astropy reads it back within 0.000255, and fitsrs yields 100000000.0 for all 256 pixels, an error of up to 0.255.
 - Consequence: `tadpl` would return values far less precise than Python's.
 - Handled in: `src/archive/fits.rs`, `FitsArchive::read_array`, whose `TiledPixels::F64` arm returns `Error::Unsupported("tile-compressed float64 images")`.
-- Status: not yet reported; a draft report has been written for the user.
+- Status: not yet reported.
   The fitsrs issue list (read 2026-12-17, all states) has no issue or pull request about it.
 
 ### fitsrs: a tile that fails to decompress silently ends the pixel iteration
@@ -113,7 +113,7 @@ Revisions checked, as of 2026-12-17:
 - Consequence: a caller that does not count the pixels takes a truncated or empty image for a complete one.
 - Handled in: `src/archive/fits.rs`, `place_pixels`, refuses missing pixels as `Error::Invalid`, so a truncated iterator is caught for the integer and `f32` images the crate reads.
   Compressed float64 images are refused as unsupported before the pixels are placed (`FitsArchive::read_array`).
-- Status: not yet reported; a draft report has been written for the user.
+- Status: not yet reported.
 
 ### fitsrs: the README does not say variable-length array columns are supported
 
@@ -122,7 +122,7 @@ Revisions checked, as of 2026-12-17:
   Whether the API reads such a column was not checked.
 - Consequence: a reader of the README cannot tell whether fitsrs can read the `JSON` HDU.
 - Handled in: `src/archive/fits.rs`, `HduInfo::json_row`, reads the cell directly through the heap offset in the header.
-- Status: not reported.
+- Status: not yet reported.
 
 ### starlink-ast: no public way to normalize or validate a unit string
 
@@ -134,24 +134,35 @@ Revisions checked, as of 2026-12-17:
 - Handled in: `src/units.rs`, `frame`.
 - Request: a public function that normalizes a unit string and reports failure, as `unit_normaliser` does (`Ok(None)` for an unparseable string).
   The Rust port follows `unit.c`, so C has the same limitation.
-- Status: not reported.
+- Status: not yet reported.
 
 ### starlink-ast: unknown unit names are accepted as new base units
 
 - Location: `crates/starlink-ast/src/units/parser.rs:699`, "Branch H: unknown user-defined unit", at `190f103`; C `reference/starlink-ast/src/unit.c:4147-4173` and the documentation at line 5519.
 - Observed: any name AST does not know becomes a base unit, so `foo` and `nJyy` parse and normalize to themselves.
   Strings astropy refuses are accepted.
-  A bare `inf` or `nan` is read as a pure number: it normalizes to the empty string (`scan_double`, `units/mod.rs:72`; C `unit.c:5942`).
-  The Rust port and C behave the same for all of these except one: converting `inf` to `2*(inf)` gives no mapping in C and a mapping in the port (checked with `pyast` and with the port at `190f103`).
-  The cause was not traced.
+  `inf` and `nan` are parsed as unknown names too, so they convert and square like any name.
+  Only the normalized text of a bare `inf` or `nan` is blanked, because the final test that blanks a result consisting only of a number reads it with `%lg` (`scan_double`, `units/mod.rs:72`; C `unit.c:5965`), which accepts `inf` and `nan`.
+  The Rust port and C behave the same for these, apart from the divergence in the next entry.
 - Consequence: the crate is more lenient than Python about unit names, and the check that `src/units.rs` makes cannot catch a typo.
 - Handled in: `src/units.rs`, `is_square_of` and `squared`, which refuse only strings AST cannot parse.
-  End to end the crate accepts `inf` and `nan` (any case, and `infinity`) as unit names, although astropy refuses them with a `ValueError` in both the `vounit` and the default format: an image unit `inf` with a variance unit `inf**2` reads, a variance unit `inf` is refused as not the square, and a missing variance unit becomes `inf**2`.
-  The behavior is pinned by `inf_and_nan_are_accepted_as_unit_names` in `src/units.rs` and `inf_and_nan_units_are_accepted_as_names` in `tests/masked_image.rs`.
+  End to end the crate accepts lowercase `inf` and `nan` as unit names, although astropy refuses them with a `ValueError` in both the `vounit` and the default format: an image unit `inf` with a variance unit `inf**2` reads, a variance unit `inf` is refused as not the square, and a missing variance unit becomes `inf**2`.
+  `inf_and_nan_units_are_accepted_as_names` in `tests/masked_image.rs` covers that.
+  The unit-level check in `src/units.rs`, `inf_and_nan_are_accepted_as_unit_names`, also accepts `INF` and `infinity`.
   It differs from Python, which would refuse the file; the crate keeps it until AST can validate strictly.
 - Request: an option for strict validation against VOUnit or a similar list, for the crate to refuse what Python refuses.
-  The user wants to consider whether to ask for this.
-- Status: not reported.
+- Status: not yet reported.
+
+### starlink-ast-rs: converting inf to 2*(inf) gives a mapping, where C gives none
+
+- Location: the unit mapper at `190f103`, `crates/starlink-ast/src/units/mapper.rs:199` (`unit_mapper`) and the simplification of constants in `units/simplify.rs`; the C counterpart is `astUnitMapper_` at `reference/starlink-ast/src/unit.c:5358`.
+  The line responsible was not found.
+- Observed: with `ActiveUnit` set, a one-axis frame with the unit `inf` converted to one with the unit `2*(inf)` gives no mapping in C (checked with `pyast`, `starlink.Ast` 9006000) and a mapping in the port.
+  `nan` to `2*(nan)` gives a mapping in both, and `inf` to `inf` is a `UnitMap` in both.
+  The cause has not been traced.
+- Consequence: the port is meant to follow `unit.c`, and here it does not.
+- Handled in: `src/units.rs`, `frame`, treats a missing conversion of a unit to twice itself as an unparseable unit, so it relies on the port's behavior: the port lets `inf` through where C would refuse it.
+- Status: not yet reported.
 
 ### starlink-ast: a dimensionless unit with a scale cannot be expressed
 
@@ -160,7 +171,7 @@ Revisions checked, as of 2026-12-17:
   The port and C give the same results (checked with `pyast`).
 - Consequence: astropy reads `"2"` as dimensionless with scale 2, which AST cannot represent, so a variance unit of `100` or an image unit of `1e-18` cannot be compared through AST.
 - Handled in: `src/units.rs`, `dimensionless_scale`, `squared_scale` and `is_effectively_unity`, which do the scale arithmetic with astropy's tolerance.
-- Status: not reported.
+- Status: not yet reported.
 
 ### starlink-ast: a negative constant beside a unit name is refused
 
@@ -172,17 +183,17 @@ Revisions checked, as of 2026-12-17:
 - Consequence: a unit with a negative scale is refused where Python reads it.
 - Handled in: `src/units.rs`, `is_square_of`, passes the AST error on as `Error::Ast`.
   The spec's Risks and unknowns records the refusal.
-- Status: not reported.
+- Status: not yet reported.
 
 ### json5: no nesting limit, so deep input overflows the stack
 
 - Location: `json5` 1.3.8, `src/de.rs`, which has no depth counter or limit (searched for `depth`, `limit` and `recursion`).
-- Observed: nesting in any field, including fields the crate ignores, recurses until the stack overflows and the process aborts: 10,000 levels in a debug build, 300,000 levels (600 KB) in a release build on an 8 MiB stack.
-  The wasm32 default stack is 1 MiB.
-  The measurements are from `final-review-report.md`; they were not repeated for this file.
+- Observed: nesting in any field, including fields the crate ignores, recurses until the stack overflows and the process aborts.
+  To repeat it, pass `json5::from_str` text made of `[` repeated n times and `]` repeated n times with n in the tens of thousands, without the crate's pre-pass; the stack overflows at a smaller depth in a debug build and on wasm32, whose default stack is 1 MiB.
+  `parse_tree_limits_nesting` in `src/model/mod.rs` shows the limit the crate applies in front of the parser.
 - Consequence: hostile or corrupt JSON aborts a native process or traps a wasm module.
 - Handled in: `src/model/mod.rs`, `parse_tree`, whose pre-pass `nesting_depth` refuses trees nested deeper than 201 levels, the limit of Python's JSON parser.
-- Status: not reported.
+- Status: not yet reported.
 
 ### json5: an integral float is written without a fraction
 
@@ -191,15 +202,15 @@ Revisions checked, as of 2026-12-17:
 - Consequence: a writer built on `json5` would change the type of integral floats.
   The reader does not write JSON, so it is unaffected.
 - Handled in: nothing; `src/model/mod.rs` documents it on `Opaque`, which keeps integers and floats apart as parsed.
-- Status: not reported.
+- Status: not yet reported.
 
 ### tadpl: frozen product schemas are not strict JSON
 
 - Location: `tadpl-admin schemas` output for `lsst.images` models; `images/schemas/visit_image/visit_image-1.1.0.json` and `images/schemas/difference_image/difference_image-1.3.0.json` each contain 61 `"default": NaN` values (counted 2026-12-16).
 - Observed: standard JSON Schema tools, including `typify`, cannot parse the files.
-- Consequence: the `typify` spike stripped the values first (spec, Models generated from the JSON schemas).
+- Consequence: the `typify` code generator needed them stripped first (spec, Models generated from the JSON schemas).
 - Handled in: nothing; the crate hand-writes its models.
-- Status: open; found 2026-11-06 in the `typify` spike.
+- Status: open; found 2026-11-06 with the `typify` code generator.
 
 ### tadpl: plain unions have no discriminators
 
@@ -207,7 +218,7 @@ Revisions checked, as of 2026-12-17:
 - Observed: code generators cannot tell the alternatives apart; `typify` parsed inline image `data` silently wrong.
 - Consequence: no generated models.
 - Handled in: the hand-written untagged enums of `src/model`.
-- Status: open; found 2026-11-06 in the `typify` spike.
+- Status: open; found 2026-11-06 with the `typify` code generator.
 
 ### tadpl: the JSON tree uses non-standard NaN and Infinity tokens
 
@@ -215,7 +226,7 @@ Revisions checked, as of 2026-12-17:
 - Observed: strict JSON parsers such as `serde_json` reject the whole document.
 - Consequence: the crate parses with `json5`.
 - Handled in: `src/model/mod.rs`, `parse_tree`.
-- Status: to confirm (set deliberately; the question is whether non-Python readers should get strict JSON); found 2026-11-06 in the design.
+- Status: to confirm (set deliberately; the question is whether non-Python readers should get strict JSON); found 2026-11-06.
 
 ### tadpl: published schemas do not describe FITS pointer fields
 
@@ -223,7 +234,7 @@ Revisions checked, as of 2026-12-17:
 - Observed: types generated from the schemas would mistype those fields when reading FITS files.
 - Consequence: the crate's models are hand-written.
 - Handled in: `src/model`.
-- Status: to confirm; found 2026-11-06 in the design.
+- Status: to confirm; found 2026-11-06.
 
 ### tadpl: tadpl-admin minify cannot pass options to minifiers
 
@@ -247,7 +258,7 @@ Revisions checked, as of 2026-12-17:
 - Observed: any code that swaps a projection must know every component of the product type.
 - Consequence: none for this crate.
 - Handled in: nothing.
-- Status: open; found 2026-12-16 in the Task 9 design.
+- Status: open; found 2026-12-16.
 
 ### tadpl: core schemas are frozen in both repositories
 
@@ -263,9 +274,9 @@ Revisions checked, as of 2026-12-17:
 - Observed: a reader that does not know a product cannot tell that it extends `masked_image` without fetching its JSON schema, and Python cannot open a visit image without `lsst.images` installed.
 - Consequence: the crate finds the core from the node stamps instead (spec, Which products open).
 - Handled in: `src/version.rs` (the stamp checks) and the spec's "Which products open".
-- Proposal (under discussion, 2026-12-16): a FITS primary-header keyword `TADPLMDL` with the schema URL of the nearest `tadpl` model the product extends, mirrored in the tree for JSON and NDF.
+- Proposal: a FITS primary-header keyword `TADPLMDL` with the schema URL of the nearest `tadpl` model the product extends, mirrored in the tree for JSON and NDF.
   Open points, including how a reader learns the base's `min_read_version`, are in the spec (A declared `tadpl` base model).
-- Status: open; found 2026-12-16 in the design discussion of product crates.
+- Status: open; found 2026-12-16.
 
 ### tadpl: the unit writer does not round-trip a pure-number scale
 
@@ -275,7 +286,7 @@ Revisions checked, as of 2026-12-17:
   The generic format writes a scale to six significant digits.
 - Consequence: a file can hold a unit whose scale differs from the one written.
 - Handled in: `src/units.rs`, `dimensionless_scale`, reads the forms the writer emits, including `1.23457e+08`, and does not repair the lost digits.
-- Status: not reported.
+- Status: not yet reported.
 
 ### tadpl: FITS_SOURCE_REGEX uses Unicode character classes
 
@@ -286,7 +297,7 @@ Revisions checked, as of 2026-12-17:
   Whether source strings may hold Unicode is an open question for both packages, because the JSON tree allows Unicode and an HDF5 backend may too.
 - Handled in: `src/archive/fits/source.rs`, `parse_source`, uses ASCII classes, so a non-ASCII `EXTNAME` cannot name an HDU and `fits:IMAGE,٣` is refused with Python's message.
   This is the only outcome that differs from Python.
-- Status: not reported.
+- Status: not yet reported.
 
 ### tadpl: duplicate mask plane names are accepted
 
@@ -296,7 +307,7 @@ Revisions checked, as of 2026-12-17:
   This crate also keeps the later plane.
 - Consequence: a file with duplicate names is read as undefined by both.
 - Handled in: `src/mask.rs`, `MaskSchema::new`, which keeps the later plane as Python does.
-- Status: not reported.
+- Status: not yet reported.
 
 ### tadpl: the FITS reader checks neither datatype nor shape against the tree
 
@@ -304,7 +315,7 @@ Revisions checked, as of 2026-12-17:
 - Observed: a file whose HDU disagrees with the tree is read without complaint.
 - Consequence: a mismatched file becomes a downstream failure or a silently wrong plane.
 - Handled in: `src/archive/fits.rs`, `read_array`, refuses a datatype or shape that differs from the reference; that is stricter than Python.
-- Status: not reported.
+- Status: not yet reported.
 
 ## Addressed here, not going upstream
 
