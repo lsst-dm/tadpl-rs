@@ -39,7 +39,7 @@ Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtu
 - Run `cargo check` after edits before trusting rust-analyzer.
 - Python changes in `tadpl` or `lsst/images` must be ruff- and mypy-clean; use a branch, never `main` (ask the user for the `DM-` ticket number for the branch name and news fragment).
 - Code comments and docstrings describe the code, never the plan or its history.
-- Record every bug or quirk found in the Python packages under Python Issues for Upstreaming, in the same commit as the work that found it.
+- Record every bug or quirk found in a dependency or a ported package in `docs/upstream-issues.md`, in the same commit as the work that found it.
 - One sentence per line in Markdown; American spelling.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; fixups use `git commit --fixup`.
 - Version rule (spec, Versioning): reject a node when its `min_read_version` exceeds the supported major of its schema; supported majors are 1 for `image`, `mask`, `sky_projection`, `transform` and `masked_image`.
@@ -74,73 +74,7 @@ Each has a test in the task named.
 
 ## Python Issues for Upstreaming
 
-This section lists bugs and quirks found in the Python `tadpl` and `lsst.images` packages while building this crate, so they can be reported or fixed upstream later.
-Add an entry whenever a task finds one, in the same commit as the work that found it, and update an entry's status when it changes.
-Do not change the Python code outside Task 9 without asking the user.
-When the crate has to accommodate one of these behaviors, its code comment describes the Python behavior itself, not this list.
-Problems in other dependencies are recorded elsewhere: `fitsrs` decoding is covered in the spec's Risks and unknowns and in fitsrs issue #49.
-
-Each entry gives:
-- a one-line summary and the package;
-- where it is (file and function, or schema and field);
-- what happens, and what the crate does about it, if anything;
-- its status: `open`, `to confirm` (it may be intended), `reported` (with the ticket or issue), or `fixed upstream` (with the version or commit);
-- when and where it was found (date, and task or spec section).
-
-1. **Frozen product schemas are not strict JSON** (`tadpl-admin schemas` output for `lsst.images` models).
-   - Where: `images/schemas/visit_image/visit_image-1.1.0.json` and `images/schemas/difference_image/difference_image-1.3.0.json` each contain 61 `"default": NaN` values (counted 2026-12-16).
-   - Effect: standard JSON Schema tools, including `typify`, cannot parse these files.
-     The `typify` spike stripped the values first (spec, Models generated from the JSON schemas).
-   - Status: open.
-   - Found: 2026-11-06, `typify` spike.
-2. **Plain unions have no discriminators** (`tadpl`, `lsst.images`).
-   - Where: pydantic plain unions (`anyOf` of object or array shapes), such as the `"ICRS"`-or-frame list entries, polygon coordinates and the four shapes of image `data`.
-   - Effect: code generators cannot tell the alternatives apart; `typify` parsed inline image `data` silently wrong.
-     The crate hand-writes untagged enums for these.
-   - Status: open.
-   - Found: 2026-11-06, `typify` spike.
-3. **The JSON tree uses non-standard `NaN` and `Infinity` tokens** (`tadpl` serialization).
-   - Where: the `JSON` HDU, for example `summary_stats` in visit images.
-     `ArchiveTree` in `tadpl/python/tadpl/serialization/_common.py`, the base of every archive tree, sets pydantic's `ser_json_inf_nan="constants"`.
-   - Effect: strict JSON parsers such as `serde_json` reject the whole document.
-     The crate parses it with `json5`.
-   - Status: to confirm (set deliberately; the question is whether non-Python readers should get strict JSON).
-   - Found: 2026-11-06, design (spec, The JSON HDU).
-4. **Published schemas do not describe FITS pointer fields** (`tadpl`).
-   - Where: generic models such as `ImageSerializationModel[P]` are published with `P = ArrayReferenceModel`, but FITS files use the `{column, row}` pointer model for `P`.
-   - Effect: types generated from the schemas would mistype those fields when reading FITS files.
-   - Status: to confirm.
-   - Found: 2026-11-06, design (spec, Can serde represent these models?).
-5. **`tadpl-admin minify` cannot pass options to minifiers** (`tadpl`).
-   - Where: `tadpl/python/tadpl/tests/_minify_for_fixtures.py`, `minify()`, which calls the registered minifier with the object alone.
-   - Effect: the real sky projection cannot be kept when minifying visit and difference images.
-   - Status: fixed by Task 9 on the `tickets/DM-57505` branch of `tadpl` (not yet merged).
-   - Found: 2026-12-16, plan update for the package split.
-6. **The `lsst.images` minifier uses `tadpl` private code** (`lsst.images`).
-   - Where: `_linear_approx_projection` in `images/python/lsst/images/tests/_minify_for_fixtures.py` uses `Transform._ast_mapping` and `tadpl._transforms._ast.PolyMap`.
-   - Effect: a private change in `tadpl` can break `lsst.images`.
-   - Status: fixed by Task 9 on the `tickets/DM-57505` branches (not yet merged): the fit is the public `SkyProjection.linear_approx`.
-   - Found: 2026-12-16, plan update for the package split.
-7. **No public way to replace a product's sky projection** (`tadpl`, `lsst.images`).
-   - Where: `Image.view(sky_projection=...)` exists, but `MaskedImage` and products such as `VisitImage` have no equivalent, so `_subset_visit_image` rebuilds the whole `VisitImage` from its components.
-   - Effect: any code that swaps a projection must know every component of the product type.
-     The crate does not need this.
-   - Status: open.
-   - Found: 2026-12-16, Task 9 design.
-8. **Core schemas are frozen in both repositories** (`tadpl`, `lsst.images`).
-   - Where: `images/schemas/{image,mask,masked_image,sky_projection,transform}/` hold byte-identical copies of the frozen schemas in `tadpl/schemas/` (checked 2026-12-16).
-   - Effect: the two copies can drift apart.
-     The crate copies its JSON fixtures, not these schemas, so it is not affected.
-   - Status: to confirm (the copies may be intended).
-   - Found: 2026-12-16, plan update for the package split.
-9. **Files do not declare the models they extend** (`tadpl`).
-   - Where: `DATAMODL` and the top-level `schema_url` name only the product schema, and `tree_class_for_info` in `tadpl/python/tadpl/serialization/_io.py` rejects a schema that no installed package registers.
-   - Effect: a reader that does not know a product cannot tell that it extends `masked_image` without fetching its JSON schema, and Python cannot open a visit image at all without `lsst.images` installed.
-     The crate finds the core from the node stamps instead (spec, Which products open).
-   - Proposal (under discussion, 2026-12-16): a FITS primary-header keyword `TADPLMDL` with the schema URL of the nearest `tadpl` model the product extends, mirrored in the tree for JSON and NDF.
-     Open points, including how a reader learns the base's `min_read_version`, are in the spec (A declared `tadpl` base model).
-   - Status: open.
-   - Found: 2026-12-16, design discussion of product crates.
+The entries moved to [`docs/upstream-issues.md`](../../upstream-issues.md), which tracks the Python packages and the other packages this crate depends on.
 
 ## Execution notes
 
@@ -170,6 +104,7 @@ Where execution departed from the task text below, this list is the record.
   - The GRID FrameSet's pixel frame has the unit `pix`, as Python sets it, and a test checks every frame's `Ident`, `Domain`, `Unit` and `Label` against Python's.
   - One table of nodes drives the tests for missing `schema_version`, missing `schema_url` and a too-new `min_read_version` on every node.
   - MSRV is 1.88, `starlink-ast` is pinned to rev `190f103` in the manifest, backend-dependent tests are gated by feature, and CI runs the tests with no backend, each backend alone, and the MSRV toolchain.
+- Task 11: FITS source strings use ASCII character classes instead of Python's Unicode classes, and `docs/upstream-issues.md` tracks bugs, gaps and feature requests in the packages this crate depends on or ports.
 
 ---
 

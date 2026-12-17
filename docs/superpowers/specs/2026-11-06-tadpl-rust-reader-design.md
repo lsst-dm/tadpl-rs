@@ -579,6 +579,7 @@ The archive and model layers do not assume a masked image, so new node types can
 ### Strict unit validation
 
 An option in AST for strict unit validation, matching VOUnit or similar, would let the crate refuse the unit strings that Python refuses.
+See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown unit names are accepted as new base units".
 
 ## Left to the builder
 
@@ -594,10 +595,14 @@ An option in AST for strict unit validation, matching VOUnit or similar, would l
   On 2026-12-16, with all three applied and a fused multiply-add for `ZSCALE`/`ZZERO`, fitsrs matched astropy bit for bit on a DP2 visit image.
   Without the fused multiply-add, the differences were at most two f32 ULPs, and below 2.4e-7 for values under 1 (`ZSCALE` about 1.45).
   The `f64`, zero-marker and fused multiply-add changes were proposed as patches on top of PR #52 in [a comment on issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) (2026-12-17).
+  Entries: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55" and the resolved fitsrs entries; on 2026-12-17 master merged PRs #52, #53 and #55, and the crate stays pinned until the zero-marker regression in #55 is fixed.
 - `fitsrs` returns tile-compressed integer pixels after scaling them through `f32` unless [PR #53](https://github.com/cds-astro/fitsrs/pull/53) is applied, which loses bits above 2^24; `tadpl` packs 31 mask planes into each `int32` element.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed integers were scaled through f32" (merged as PR #53).
 - `fitsrs` yields `f32` values for tile-compressed `float64` images, so `tadpl` refuses those images rather than return less precise pixels.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed float64 images are yielded as f32".
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: the README does not say variable-length array columns are supported".
 - Data-release files use quantized, dithered compression (see the Images section), so the `fitsrs` fixes above are needed to read real images.
   Decompression problems are still reported and fixed upstream rather than worked around in `tadpl`.
 - The `starlink-ast` port has not yet been exercised on the mapping types in real data-release FrameSets.
@@ -615,5 +620,6 @@ An option in AST for strict unit validation, matching VOUnit or similar, would l
   `inf` and `nan` are not numbers to astropy, and are left to AST, which reads them as unit names.
   A unit that mixes a number with a name, such as `2 nJy`, goes through AST, which refuses a negative constant there although astropy reads it.
   The text written for a filled-in dimensionless unit is the exact square, for example `0.010000000000000002` for `0.1`, where astropy would render six digits (`0.01`) when writing.
+  Entries: [docs/upstream-issues.md](../../upstream-issues.md), the `starlink-ast` entries (unit normalization, strict validation, dimensionless scales, negative constants, and the two settled here).
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.
