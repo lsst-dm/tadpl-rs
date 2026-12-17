@@ -83,6 +83,8 @@ Where execution departed from the task text below, this list is the record.
 
 - fitsrs pin: tile-compressed `int32` pixels were scaled through `f32`, which loses mask planes 24–30, so the pin moved to the local branch `issue-49-pr53` (rev `bc9616c`), which adds fitsrs PR #53.
   Task 5b's fixture fails at the old pin and passes at the new one.
+- fitsrs pin, later: the pin moved to `https://github.com/timj/fitsrs` rev `f6f09e4`, the branch of cds-astro/fitsrs PR #57, so CI can fetch it.
+  It is upstream master `07481d8` (PRs #52, #53, #55 and the issue #49 fixes merged) plus fixes for the `SUBTRACTIVE_DITHER_2` zero marker, float64 tiles, and tiles stored in `GZIP_COMPRESSED_DATA`.
 - Task 5: fitsrs yields each tile-compressed pixel with its global index, so `src/archive/tiles.rs` and `untile` were not built; `place_pixels` in `src/archive/fits.rs` places each pixel by index and rejects out-of-range, repeated and missing pixels.
   Images with non-identity `BSCALE`/`BZERO`, and tile-compressed `float64` images (fitsrs yields them as `f32`), are refused as unsupported.
 - Task 5b (added): a fixture whose mask sets planes in the top bits of an `int32` element, with a test that reads them exactly.

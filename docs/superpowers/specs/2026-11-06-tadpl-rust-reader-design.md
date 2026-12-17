@@ -68,7 +68,8 @@ These were decided by the project owner during the discussion.
 - FITS reading uses the CDS [`fitsrs`](https://github.com/cds-astro/fitsrs) crate.
   [PR #48](https://github.com/cds-astro/fitsrs/pull/48) (merged 2026-11-09) fixed reading these files' tile-compressed HDUs.
   Master still decodes quantized floating-point tiles wrongly ([issue #49](https://github.com/cds-astro/fitsrs/issues/49); see Risks and unknowns).
-  Depend on fitsrs from git at a revision that has [PR #52](https://github.com/cds-astro/fitsrs/pull/52), the issue #49 fixes and [PR #53](https://github.com/cds-astro/fitsrs/pull/53), until those are merged and released.
+  Depend on fitsrs from git at `timj/fitsrs` `f6f09e4`, the branch of [cds-astro/fitsrs PR #57](https://github.com/cds-astro/fitsrs/pull/57), until that is merged and released.
+  The branch builds on master, which has [PR #52](https://github.com/cds-astro/fitsrs/pull/52), the issue #49 fixes and [PR #53](https://github.com/cds-astro/fitsrs/pull/53).
   PR #53 returns tile-compressed integers unscaled; without it, int32 mask values above 2^24 are rounded through `f32`.
 - AST uses the `starlink-ast` crate from the pure-Rust port (`Starlink/starlink-ast-rs` on GitHub, crate `crates/starlink-ast`), which already builds for wasm32 and provides `serial::from_native_string`.
 - The public result is a `MaskedImage`-like object mirroring the Python class, not loose components.
@@ -595,7 +596,9 @@ See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown 
   On 2026-12-16, with all three applied and a fused multiply-add for `ZSCALE`/`ZZERO`, fitsrs matched astropy bit for bit on a DP2 visit image.
   Without the fused multiply-add, the differences were at most two f32 ULPs, and below 2.4e-7 for values under 1 (`ZSCALE` about 1.45).
   The `f64`, zero-marker and fused multiply-add changes were proposed as patches on top of PR #52 in [a comment on issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) (2026-12-17).
-  Entries: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55" and the resolved fitsrs entries; on 2026-12-17 master merged PRs #52, #53 and #55, and the crate stays pinned until the zero-marker regression in #55 is fixed.
+  Entries: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55" and the resolved fitsrs entries.
+  Master (`07481d8`) has PRs #52, #53 and #55.
+  The crate pins the branch of [PR #57](https://github.com/cds-astro/fitsrs/pull/57) until it is merged, for its three fixes on top of master: `SUBTRACTIVE_DITHER_2` zero-marker pixels decode to exactly `0.0`, `float64` tiles, quantized or lossless, are returned as `f64`, and tiles stored in `GZIP_COMPRESSED_DATA` are read rather than decoded as zeros.
 - `fitsrs` returns tile-compressed integer pixels after scaling them through `f32` unless [PR #53](https://github.com/cds-astro/fitsrs/pull/53) is applied, which loses bits above 2^24; `tadpl` packs 31 mask planes into each `int32` element.
   Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed integers were scaled through f32" (merged as PR #53).
 - `fitsrs` returns quantized `float64` tiles as `f32` (an error of up to 0.255 on a test image of `1e8 + 0.001*i`), and yields no pixels and no error for lossless float64 tiles, because a tile iterator drops decompression errors; `tadpl` refuses compressed `float64` images, and `place_pixels` catches a truncated iterator.

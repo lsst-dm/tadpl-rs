@@ -88,7 +88,7 @@ checksum = "00d174d5400e5e8fd687ad1049e2f578285fa914201b1af7e8b112a4546bd826"
 [[package]]
 name = "fitsrs"
 version = "0.4.2"
-source = "git+file:///Users/timj/work/lsst/pipelines/fitsrs?rev=bc9616c159f8d02786e9ba93caee736a497b56c6#bc9616c159f8d02786e9ba93caee736a497b56c6"
+source = "git+https://github.com/timj/fitsrs?rev=f6f09e4e79d0d93543a57e93473f87fae27d4dfb#f6f09e4e79d0d93543a57e93473f87fae27d4dfb"
 dependencies = [
  "async-trait",
  "byteorder",
