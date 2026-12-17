@@ -164,7 +164,7 @@ Where execution departed from the task text below, this list is the record.
   - The archive's schema URL is checked with a port of Python's `ArchiveInfo.from_schema_url` (`urllib.parse` rules included), and every node must carry `schema_version`, as Python requires of trees read from an archive.
   - Masks are laid out as Python lays them out for every declared integer dtype (`MaskArray`, `MaskSchema`, `MaskPlaneBit`), and the stored chunks are unpacked as `Mask.update` does.
   - Every array is read through `InputArchive::get_array`, which takes a borrowed `ArrayModel`; the FITS backend refuses inline arrays and the JSON backend references, with Python's messages.
-  - `parse_tree` refuses trees nesting deeper than 128 levels before parsing, so hostile JSON cannot exhaust the stack.
+  - `parse_tree` refuses trees nesting deeper than 201 levels, the limit of Python's JSON parser before parsing, so hostile JSON cannot exhaust the stack.
   - File-sized buffers are reserved fallibly after checked size arithmetic, so an impossible size is `Error::Invalid`, not a panic or an abort.
   - FITS array sources are parsed with Python's `FITS_SOURCE_REGEX` grammar, with its Unicode `\w` and `\d` classes as generated tables.
   - The GRID FrameSet's pixel frame has the unit `pix`, as Python sets it, and a test checks every frame's `Ident`, `Domain`, `Unit` and `Label` against Python's.

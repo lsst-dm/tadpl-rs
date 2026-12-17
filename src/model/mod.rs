@@ -31,9 +31,11 @@ use crate::error::{Error, Result};
 
 /// Deepest nesting of arrays and objects that [`parse_tree`] accepts.
 ///
-/// The parser and the deserializers recurse once per level, so deeper text could exhaust
-/// the stack; trees Python writes nest far less deeply.
-pub const MAX_NESTING_DEPTH: usize = 128;
+/// This is the limit of the JSON parser Python reads trees with (`pydantic_core`'s `jiter`),
+/// which accepts 201 levels, counting the top-level object as the first, and refuses 202.
+/// The parser and the deserializers here recurse once per level, so deeper text could
+/// exhaust the stack.
+pub const MAX_NESTING_DEPTH: usize = 201;
 
 /// Parse JSON text, including the `NaN` and `Infinity` tokens Python writes.
 ///

@@ -173,3 +173,27 @@ fn equivalent_variance_unit_spellings_read_unchanged() {
     let mi = read_edited(|t| t.replace("\"unit\": \"nJy**2\"", "\"unit\": \"nJy2\"")).unwrap();
     assert_eq!(mi.variance().unit(), Some("nJy2"));
 }
+
+/// The masked-image fixture with an ignored top-level entry nesting arrays so that the whole tree is
+/// `depth` levels deep, counting the top-level object as the first.
+fn with_nesting(depth: usize) -> String {
+    let path = data_dir().join("json/masked_image/masked_image-1.0.0.json");
+    let text = fs::read_to_string(path).unwrap();
+    let body = text.trim_start().strip_prefix('{').unwrap();
+    let levels = depth - 1;
+    format!(
+        "{{\"ignored\": {}{}, {body}",
+        "[".repeat(levels),
+        "]".repeat(levels)
+    )
+}
+
+/// Python's JSON parser reads a tree 201 levels deep and refuses 202.
+#[test]
+fn nesting_limit_is_the_one_python_applies() {
+    assert!(MaskedImage::from_bytes(with_nesting(201).as_bytes()).is_ok());
+    assert!(matches!(
+        MaskedImage::from_bytes(with_nesting(202).as_bytes()),
+        Err(Error::Json(_))
+    ));
+}
