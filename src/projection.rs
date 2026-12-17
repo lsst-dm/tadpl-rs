@@ -1,12 +1,11 @@
 //! Pixel-to-sky transforms rebuilt from their stored AST mappings.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{PI, TAU};
 
-use starlink_ast::frames::{
-    BasicFrame, BasicFrameBuilder, Frame, FrameRef, FrameSet, SkyFrame, SkySystem,
-};
-use starlink_ast::mappings::{CmpMap, Composition, DynMapping, ShiftMap};
-use starlink_ast::{AnyObject, from_native_string};
+use starlink_ast::constants::BAD_VALUE;
+use starlink_ast::frames::{BasicFrame, BasicFrameBuilder, Frame, FrameRef, FrameSet, SkyFrame};
+use starlink_ast::from_native_string;
+use starlink_ast::mappings::{CmpMap, Composition, DynMapping, ShiftMap, UnitMap};
 
 use crate::archive::InputArchive;
 use crate::error::{Error, Result};
@@ -29,7 +28,7 @@ pub struct Transform {
 impl Transform {
     /// Rebuild a transform from its model.
     ///
-    /// The first frame must be a pixel frame and the last the ICRS sky frame.
+    /// With no mappings the transform is the identity.
     /// Mappings stored as pointers are not supported.
     pub fn from_model(m: &TransformModel, _archive: &dyn InputArchive) -> Result<Transform> {
         if m.frames.len() != m.bounds.len() {
@@ -46,28 +45,16 @@ impl Transform {
                 m.mappings.len()
             )));
         }
-        if !matches!(m.frames.first(), Some(FrameModel::Pixel(_))) {
-            return Err(Error::NotAMaskedImage(
-                "the transform does not start in a pixel frame".into(),
-            ));
-        }
-        if !matches!(m.frames.last(), Some(FrameModel::Sky(SkyFrameName::Icrs))) {
-            return Err(Error::NotAMaskedImage(
-                "the transform does not end in the ICRS sky frame".into(),
-            ));
-        }
-        if m.mappings.is_empty() {
-            return Err(Error::NotAMaskedImage(
-                "the transform has no mappings".into(),
-            ));
-        }
         let steps = m
             .mappings
             .iter()
             .map(step_mapping)
             .collect::<Result<Vec<_>>>()?;
-        let mut composed = steps[0].clone();
-        for next in &steps[1..] {
+        let mut composed: DynMapping = match steps.first() {
+            Some(first) => first.clone(),
+            None => Box::new(UnitMap::new(2)?),
+        };
+        for next in steps.iter().skip(1) {
             composed = Box::new(CmpMap::new(composed, next.clone(), Composition::Series)?);
         }
         Ok(Transform {
@@ -101,15 +88,12 @@ impl Transform {
 
 /// Rebuild one stored mapping.
 ///
-/// A stored `FrameSet` stands for its mapping from the base to the current frame.
+/// A stored `FrameSet` stays a `FrameSet`, which maps from its base to its current frame.
 fn step_mapping(m: &MappingModel) -> Result<DynMapping> {
     match m {
-        MappingModel::Ast(ast) => match from_native_string(&ast.ast)? {
-            AnyObject::FrameSet(fs) => Ok(fs.mapping(FrameRef::Base, FrameRef::Current)?),
-            other => other
-                .into_mapping()
-                .ok_or_else(|| Error::Ast("the stored AST object is not a mapping".into())),
-        },
+        MappingModel::Ast(ast) => from_native_string(&ast.ast)?
+            .into_mapping()
+            .ok_or_else(|| Error::Ast("the stored AST object is not a mapping".into())),
         MappingModel::Pointer(_) => Err(Error::Unsupported("archive pointer mappings".into())),
     }
 }
@@ -136,6 +120,16 @@ impl SkyProjection {
                 "the transform does not start in a pixel frame".into(),
             ));
         };
+        if !is_pixel_unit(unit(in_frame)) {
+            return Err(Error::NotAMaskedImage(
+                "the transform is not a mapping from pixel coordinates".into(),
+            ));
+        }
+        if pixel_to_sky.frames.last() != Some(&FrameModel::Sky(SkyFrameName::Icrs)) {
+            return Err(Error::NotAMaskedImage(
+                "the transform is not a mapping to ICRS".into(),
+            ));
+        }
         let in_frame = in_frame.clone();
         Ok(SkyProjection {
             pixel_to_sky,
@@ -160,16 +154,44 @@ impl SkyProjection {
     }
 
     /// Convert pixel positions to sky positions in radians, with RA in `[0, 2π)`.
+    ///
+    /// Positions that cannot be converted come back as NaN.
     pub fn pixel_to_sky(&self, x: &[f64], y: &[f64]) -> Result<(Vec<f64>, Vec<f64>)> {
         check_lengths(x, y)?;
-        let (ra, dec) = self.pixel_to_sky.mapping().tran2(x, y, true)?;
-        Ok((ra.into_iter().map(|a| a.rem_euclid(TAU)).collect(), dec))
+        let (x, y) = standardize(&self.in_frame_standardizer(), x, y);
+        let (ra, dec) = self.apply(&x, &y, true)?;
+        Ok(standardize(&SKY, &ra, &dec))
     }
 
     /// Convert sky positions in radians to pixel positions.
+    ///
+    /// Positions that cannot be converted come back as NaN.
     pub fn sky_to_pixel(&self, ra: &[f64], dec: &[f64]) -> Result<(Vec<f64>, Vec<f64>)> {
         check_lengths(ra, dec)?;
-        Ok(self.pixel_to_sky.mapping().tran2(ra, dec, false)?)
+        let (ra, dec) = standardize(&SKY, ra, dec);
+        let (x, y) = self.apply(&ra, &dec, false)?;
+        Ok(standardize(&self.in_frame_standardizer(), &x, &y))
+    }
+
+    fn in_frame_standardizer(&self) -> Standardizer {
+        match self.in_frame {
+            PixelFrame::FieldAngle { .. } => SYMMETRIC,
+            _ => IDENTITY,
+        }
+    }
+
+    /// Apply the composed mapping, turning AST's bad-value marker into NaN.
+    fn apply(&self, a: &[f64], b: &[f64], forward: bool) -> Result<(Vec<f64>, Vec<f64>)> {
+        if a.is_empty() {
+            return Ok((Vec::new(), Vec::new()));
+        }
+        let (p, q) = self.pixel_to_sky.mapping().tran2(a, b, forward)?;
+        let nan = |v: Vec<f64>| -> Vec<f64> {
+            v.into_iter()
+                .map(|v| if v == BAD_VALUE { f64::NAN } else { v })
+                .collect()
+        };
+        Ok((nan(p), nan(q)))
     }
 
     /// Build an AST `FrameSet` for viewers such as Aladin Lite and Firefly.
@@ -182,7 +204,7 @@ impl SkyProjection {
         fs.add_frame(
             FrameRef::Base,
             self.pixel_to_sky.mapping().clone(),
-            Box::new(SkyFrame::new(SkySystem::Icrs)),
+            Box::new(SkyFrame::unset_system()),
         )?;
         let sky_index = fs.current_index();
         let mut grid = BasicFrameBuilder::new(2).build()?;
@@ -205,6 +227,34 @@ fn check_lengths(a: &[f64], b: &[f64]) -> Result<()> {
             b.len()
         )))
     }
+}
+
+/// How a frame brings each coordinate into its standard range.
+type Standardizer = (fn(f64) -> f64, fn(f64) -> f64);
+
+const IDENTITY: Standardizer = (|a| a, |a| a);
+const SYMMETRIC: Standardizer = (wrap_symmetric, wrap_symmetric);
+/// Longitude in `[0, 2π)` and latitude in `[-π, π)`.
+const SKY: Standardizer = (wrap_positive, wrap_symmetric);
+
+fn wrap_positive(a: f64) -> f64 {
+    a.rem_euclid(TAU)
+}
+
+fn wrap_symmetric(a: f64) -> f64 {
+    (a + PI).rem_euclid(TAU) - PI
+}
+
+fn standardize(frame: &Standardizer, a: &[f64], b: &[f64]) -> (Vec<f64>, Vec<f64>) {
+    (
+        a.iter().map(|&v| (frame.0)(v)).collect(),
+        b.iter().map(|&v| (frame.1)(v)).collect(),
+    )
+}
+
+/// Whether astropy parses the unit string as the pixel unit.
+fn is_pixel_unit(unit: &str) -> bool {
+    matches!(unit, "pix" | "pixel")
 }
 
 /// The identifier AST carries for a frame.
@@ -363,6 +413,17 @@ mod tests {
             let (ra, _) = proj.pixel_to_sky(&r.x, &r.y).unwrap();
             assert!(ra.iter().all(|&a| (0.0..TAU).contains(&a)), "{stem}");
         }
+        // A point far to the west has a raw RA below zero.
+        let proj = projection(CELL_COADD);
+        let (ra, _) = proj.pixel_to_sky(&[-1.0e4], &[0.0]).unwrap();
+        assert!((0.0..TAU).contains(&ra[0]));
+        let raw = proj
+            .transform()
+            .mapping()
+            .tran2(&[-1.0e4], &[0.0], true)
+            .unwrap()
+            .0[0];
+        assert!(raw < 0.0, "raw RA {raw} is not negative");
     }
 
     #[test]
@@ -440,5 +501,81 @@ mod tests {
         assert!(wrap(ra[0] - ra0[0]).abs() < 1e-12);
         assert!((dec[0] - dec0[0]).abs() < 1e-12);
         let _: &Bbox = &image.bbox;
+    }
+
+    #[test]
+    fn empty_input_gives_empty_output() {
+        let proj = projection(CELL_COADD);
+        assert_eq!(proj.pixel_to_sky(&[], &[]).unwrap(), (vec![], vec![]));
+        assert_eq!(proj.sky_to_pixel(&[], &[]).unwrap(), (vec![], vec![]));
+    }
+
+    #[test]
+    fn unconvertible_points_are_nan() {
+        let proj = projection(CELL_COADD);
+        let r = reference(CELL_COADD);
+        let (ra, dec) = proj.pixel_to_sky(&r.x[..1], &r.y[..1]).unwrap();
+        let (x, y) = proj.sky_to_pixel(&[ra[0] + PI], &[-dec[0]]).unwrap();
+        assert!(x[0].is_nan() && y[0].is_nan(), "{x:?} {y:?}");
+        let (ra, dec) = proj.pixel_to_sky(&[f64::NAN], &[0.0]).unwrap();
+        assert!(ra[0].is_nan() && dec[0].is_nan());
+    }
+
+    #[test]
+    fn stored_frame_set_stays_a_frame_set() {
+        use starlink_ast::frames::FrameSet;
+        let proj = projection(CELL_COADD);
+        let step = proj.transform().steps()[0].as_ref();
+        assert!(step.as_any().downcast_ref::<FrameSet>().is_some());
+    }
+
+    #[test]
+    fn non_pixel_in_frame_is_not_a_masked_image() {
+        let (mut model, bytes) = load(CELL_COADD);
+        let archive = open_archive(&bytes).unwrap();
+        let sp = model.sky_projection.as_mut().unwrap();
+        sp.pixel_to_sky.frames[0] = FrameModel::Pixel(PixelFrame::FocalPlane {
+            instrument: "X".into(),
+            visit: None,
+            unit: "mm".into(),
+        });
+        assert!(matches!(
+            SkyProjection::from_model(sp, &*archive),
+            Err(Error::NotAMaskedImage(_))
+        ));
+        sp.pixel_to_sky.frames[0] = FrameModel::Pixel(PixelFrame::General { unit: "pix".into() });
+        assert!(SkyProjection::from_model(sp, &*archive).is_ok());
+    }
+
+    #[test]
+    fn non_sky_out_frame_is_not_a_masked_image() {
+        let (mut model, bytes) = load(CELL_COADD);
+        let archive = open_archive(&bytes).unwrap();
+        let sp = model.sky_projection.as_mut().unwrap();
+        let last = sp.pixel_to_sky.frames.len() - 1;
+        sp.pixel_to_sky.frames[last] =
+            FrameModel::Pixel(PixelFrame::General { unit: "pix".into() });
+        assert!(matches!(
+            SkyProjection::from_model(sp, &*archive),
+            Err(Error::NotAMaskedImage(_))
+        ));
+    }
+
+    #[test]
+    fn no_mappings_is_an_identity_transform_but_not_a_projection() {
+        let (mut model, bytes) = load(CELL_COADD);
+        let archive = open_archive(&bytes).unwrap();
+        let sp = model.sky_projection.as_mut().unwrap();
+        let t = &mut sp.pixel_to_sky;
+        t.frames.truncate(1);
+        t.bounds.truncate(1);
+        t.mappings.clear();
+        let identity = Transform::from_model(t, &*archive).unwrap();
+        let (a, b) = identity.mapping().tran2(&[1.5], &[2.5], true).unwrap();
+        assert_eq!((a[0], b[0]), (1.5, 2.5));
+        assert!(matches!(
+            SkyProjection::from_model(sp, &*archive),
+            Err(Error::NotAMaskedImage(_))
+        ));
     }
 }
