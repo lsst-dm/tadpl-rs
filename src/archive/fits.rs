@@ -13,6 +13,10 @@ use fitsrs::hdu::header::{Header, Xtension};
 use fitsrs::{Fits, HDU};
 use ndarray::{ArrayD, IxDyn};
 
+mod source;
+
+use source::parse_source;
+
 use super::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource};
 use crate::alloc::filled;
 use crate::error::{Error, Result};
@@ -33,28 +37,6 @@ fn get<'de, T: serde::Deserialize<'de>, X>(header: &'de Header<X>, key: &str) ->
     header
         .get_parsed(key)
         .map_err(|e| Error::Fits(format!("{key}: {e}")))
-}
-
-/// Parse `fits:<extname>[,<extver>][[n]]` into an extension name and version.
-///
-/// `EXTVER` defaults to 1 and the trailing `[n]` is ignored.
-pub(crate) fn parse_source(source: &str) -> Result<(String, i64)> {
-    let name = source
-        .strip_prefix("fits:")
-        .ok_or_else(|| Error::Invalid(format!("array source {source:?} is not a FITS source")))?;
-    let name = match name.rfind('[') {
-        Some(open) if name.ends_with(']') => &name[..open],
-        _ => name,
-    };
-    match name.split_once(',') {
-        None => Ok((name.to_owned(), 1)),
-        Some((extname, extver)) => {
-            let extver = extver.trim().parse().map_err(|_| {
-                Error::Invalid(format!("array source {source:?} has a malformed EXTVER"))
-            })?;
-            Ok((extname.to_owned(), extver))
-        }
-    }
 }
 
 /// Place `(index, value)` pairs into a vector of `len` values.
@@ -441,17 +423,6 @@ mod tests {
         let mut out = bytes.to_vec();
         out[at..at + to.len()].copy_from_slice(to);
         out
-    }
-
-    #[test]
-    fn parse_source_forms() {
-        assert_eq!(parse_source("fits:IMAGE").unwrap(), ("IMAGE".into(), 1));
-        assert_eq!(
-            parse_source("fits:PSF/PIFF/INTERP/SOLUTION[1]").unwrap(),
-            ("PSF/PIFF/INTERP/SOLUTION".into(), 1)
-        );
-        assert_eq!(parse_source("fits:MASK,2").unwrap(), ("MASK".into(), 2));
-        assert!(parse_source("hdf5:IMAGE").is_err());
     }
 
     #[test]
