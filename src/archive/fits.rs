@@ -14,6 +14,7 @@ use fitsrs::{Fits, HDU};
 use ndarray::{ArrayD, IxDyn};
 
 use super::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource};
+use crate::alloc::filled;
 use crate::error::{Error, Result};
 use crate::model::{ArrayModel, ArrayReference, ArraySource, NumberType, PointerModel};
 
@@ -58,13 +59,14 @@ pub(crate) fn parse_source(source: &str) -> Result<(String, i64)> {
 
 /// Place `(index, value)` pairs into a vector of `len` values.
 ///
-/// Fails if an index is out of range or repeated, or if a position is never written.
+/// Fails if the vector cannot be allocated, if an index is out of range or repeated,
+/// or if a position is never written.
 pub(crate) fn place_pixels<T: Copy + Default>(
     pixels: impl IntoIterator<Item = (usize, T)>,
     len: usize,
 ) -> Result<Vec<T>> {
-    let mut values = vec![T::default(); len];
-    let mut written = vec![false; len];
+    let mut values = filled(T::default(), len)?;
+    let mut written = filled(false, len)?;
     let mut count = 0;
     for (index, value) in pixels {
         let slot = written
@@ -300,9 +302,7 @@ impl<'a> FitsArchive<'a> {
                 let [width, height] = info.znaxis.ok_or_else(|| {
                     Error::Invalid(format!("{extname}: tile-compressed image has no ZNAXIS1/2"))
                 })?;
-                let len = width.checked_mul(height).ok_or_else(|| {
-                    Error::Invalid(format!("{extname}: image size {width}x{height} overflows"))
-                })?;
+                let len = crate::alloc::element_count(&[height, width])?;
                 let shape = [height, width];
                 let BinaryTableData::TileCompressed(pixels) = fits.get_data(&h) else {
                     return Err(Error::Invalid(format!("{extname} is not tile-compressed")));
@@ -680,6 +680,27 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         }
+    }
+
+    #[test]
+    fn huge_tiled_image_sizes_are_errors() {
+        let bytes = fixture("visit_image-1.1.0-dp2-tiled.fits");
+        let wide = patch(
+            &bytes,
+            b"ZNAXIS1 =                   16",
+            b"ZNAXIS1 =           4000000000",
+        );
+        let huge = patch(
+            &wide,
+            b"ZNAXIS2 =                   16",
+            b"ZNAXIS2 =           4000000000",
+        );
+        assert!(crate::MaskedImage::from_bytes(&huge).is_err());
+        let archive = FitsArchive::open(&huge).unwrap();
+        assert!(matches!(
+            archive.read_image("IMAGE", 1),
+            Err(Error::Invalid(_))
+        ));
     }
 
     #[test]

@@ -1,5 +1,6 @@
 //! Read-only reader for image files written by the Python `tadpl` package.
 
+mod alloc;
 pub mod archive;
 pub mod error;
 pub mod geom;

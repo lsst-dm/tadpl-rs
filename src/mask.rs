@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use ndarray::{Array2, Array3, ArrayView2, s};
 
+use crate::alloc::{element_count, filled};
 use crate::archive::InputArchive;
 use crate::archive::NdArray;
 use crate::error::{Error, Result};
@@ -204,16 +205,23 @@ macro_rules! map_mask_array {
 
 impl MaskArray {
     /// A zero-filled array of `dtype` with `shape`.
+    ///
+    /// Fails with [`Error::Invalid`] if the array is too large to allocate.
     fn zeros(dtype: NumberType, shape: (usize, usize, usize)) -> Result<MaskArray> {
+        fn zeros<T: Clone + Default>(shape: (usize, usize, usize)) -> Result<Array3<T>> {
+            let len = element_count(&[shape.0, shape.1, shape.2])?;
+            Array3::from_shape_vec(shape, filled(T::default(), len)?)
+                .map_err(|e| Error::Invalid(format!("mask array of shape {shape:?}: {e}")))
+        }
         Ok(match dtype {
-            NumberType::Uint8 => MaskArray::U8(Array3::zeros(shape)),
-            NumberType::Uint16 => MaskArray::U16(Array3::zeros(shape)),
-            NumberType::Uint32 => MaskArray::U32(Array3::zeros(shape)),
-            NumberType::Uint64 => MaskArray::U64(Array3::zeros(shape)),
-            NumberType::Int8 => MaskArray::I8(Array3::zeros(shape)),
-            NumberType::Int16 => MaskArray::I16(Array3::zeros(shape)),
-            NumberType::Int32 => MaskArray::I32(Array3::zeros(shape)),
-            NumberType::Int64 => MaskArray::I64(Array3::zeros(shape)),
+            NumberType::Uint8 => MaskArray::U8(zeros(shape)?),
+            NumberType::Uint16 => MaskArray::U16(zeros(shape)?),
+            NumberType::Uint32 => MaskArray::U32(zeros(shape)?),
+            NumberType::Uint64 => MaskArray::U64(zeros(shape)?),
+            NumberType::Int8 => MaskArray::I8(zeros(shape)?),
+            NumberType::Int16 => MaskArray::I16(zeros(shape)?),
+            NumberType::Int32 => MaskArray::I32(zeros(shape)?),
+            NumberType::Int64 => MaskArray::I64(zeros(shape)?),
             other => {
                 return Err(Error::Invalid(format!(
                     "Mask array has a non-integer dtype: {other}."
@@ -707,6 +715,37 @@ mod tests {
             mask.get("P31").unwrap(),
             array![[true, false], [true, false]]
         );
+    }
+
+    #[test]
+    fn huge_masks_are_errors() {
+        for (shape, planes) in [
+            ([3_000_000_000_usize, 3_000_000_000], 1),
+            ([1 << 31, 1 << 31], 4097),
+            ([1 << 20, 1 << 20], 4097),
+        ] {
+            let mut model = model(&["[[0]]"], &[plane("A")], "uint8");
+            model.planes = vec![None; planes - 1];
+            model.planes.push(Some(crate::model::MaskPlaneModel {
+                name: "A".into(),
+                description: String::new(),
+            }));
+            model.data = vec![crate::model::PlainArray::Reference(
+                crate::model::ArrayReference {
+                    source: crate::model::ArraySource::Name("fits:MASK".into()),
+                    shape: shape.to_vec(),
+                    datatype: NumberType::Int32,
+                    byteorder: None,
+                },
+            )];
+            assert!(
+                matches!(
+                    Mask::from_model(&model, &InlineOnly::new()),
+                    Err(Error::Invalid(_))
+                ),
+                "{shape:?} with {planes} planes"
+            );
+        }
     }
 
     #[test]
