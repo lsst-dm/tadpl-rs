@@ -45,6 +45,8 @@ pub struct MaskedImageModel {
 pub trait MaskedImageTree {
     /// URL of the schema that describes the tree.
     fn schema_url(&self) -> Option<&str>;
+    /// Version of the product's schema that wrote the tree, which every archive tree records.
+    fn schema_version(&self) -> Option<&str>;
     /// Smallest reader major version that can interpret the tree.
     fn min_read_version(&self) -> u64;
     /// Additional unstructured metadata of the product.
@@ -64,6 +66,10 @@ pub trait MaskedImageTree {
 impl MaskedImageTree for MaskedImageModel {
     fn schema_url(&self) -> Option<&str> {
         self.schema_url.as_deref()
+    }
+
+    fn schema_version(&self) -> Option<&str> {
+        self.schema_version.as_deref()
     }
 
     fn min_read_version(&self) -> u64 {

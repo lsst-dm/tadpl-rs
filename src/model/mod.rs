@@ -46,11 +46,20 @@ pub struct SchemaId {
 }
 
 /// Split a schema URL's last path segment into name and version at its last `-`.
+///
+/// Name and version must both be non-empty, as Python's `ArchiveInfo.from_schema_url`
+/// requires, and the version must start with a major number.
+/// The rest of the URL is not checked; [`crate::ArchiveInfo::from_schema_url`] checks the
+/// form of the top-level URL an archive declares.
 pub fn parse_schema_url(url: &str) -> Result<SchemaId> {
     let segment = url.rsplit('/').next().unwrap_or(url);
-    let (name, version) = segment
-        .rsplit_once('-')
-        .ok_or_else(|| Error::Invalid(format!("schema URL {url:?} has no version")))?;
+    let (name, version) = segment.rsplit_once('-').unwrap_or(("", ""));
+    if name.is_empty() || version.is_empty() {
+        return Err(Error::Invalid(format!(
+            "Cannot parse schema name/version from URL {}.",
+            crate::error::py_repr(url)
+        )));
+    }
     let major = version
         .split('.')
         .next()

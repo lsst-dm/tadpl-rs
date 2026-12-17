@@ -16,6 +16,7 @@ fn one() -> u64 {
 #[derive(Deserialize)]
 struct VisitImageModel {
     schema_url: Option<String>,
+    schema_version: Option<String>,
     #[serde(default = "one")]
     min_read_version: u64,
     metadata: Option<Opaque>,
@@ -30,6 +31,9 @@ struct VisitImageModel {
 impl MaskedImageTree for VisitImageModel {
     fn schema_url(&self) -> Option<&str> {
         self.schema_url.as_deref()
+    }
+    fn schema_version(&self) -> Option<&str> {
+        self.schema_version.as_deref()
     }
     fn min_read_version(&self) -> u64 {
         self.min_read_version
@@ -71,6 +75,7 @@ fn open_visit_image(bytes: &[u8]) -> tadpl::Result<VisitImage> {
     check_stamp(
         "visit_image",
         model.schema_url.as_deref(),
+        model.schema_version.as_deref(),
         model.min_read_version,
         1,
     )?;

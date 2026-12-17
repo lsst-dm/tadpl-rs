@@ -158,6 +158,18 @@ fn schema_url_parsing() {
         ("sky_projection", "1.0.0", 1)
     );
     assert!(parse_schema_url("https://example/nodash").is_err());
+    for url in [
+        "https://images.lsst.io/schemas/-1.0.0",
+        "https://images.lsst.io/schemas/image-",
+    ] {
+        match parse_schema_url(url) {
+            Err(tadpl::Error::Invalid(message)) => assert_eq!(
+                message,
+                format!("Cannot parse schema name/version from URL '{url}'.")
+            ),
+            other => panic!("{url}: {other:?}"),
+        }
+    }
 }
 
 #[test]

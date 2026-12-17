@@ -2,15 +2,19 @@
 
 #[cfg(feature = "fits")]
 pub(crate) mod fits;
+mod info;
 #[cfg(feature = "json")]
 pub(crate) mod json;
+mod url;
+
+pub use info::ArchiveInfo;
 
 use ndarray::{ArrayD, IxDyn};
 use serde::de::DeserializeOwned;
 
 use crate::error::{Error, Result};
 use crate::model::{
-    ArrayReference, InlineArray, Nested, NumberType, PlainArray, PointerModel, SchemaId, parse_tree,
+    ArrayReference, InlineArray, Nested, NumberType, PlainArray, PointerModel, parse_tree,
 };
 
 /// Container format of an archive.
@@ -21,15 +25,6 @@ pub enum ArchiveFormat {
     Fits,
     /// A JSON document.
     Json,
-}
-
-/// What an archive says about itself.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ArchiveInfo {
-    /// Container format.
-    pub format: ArchiveFormat,
-    /// Data model of the file's top-level product.
-    pub schema: SchemaId,
 }
 
 /// Serialized tree text, not yet parsed.
@@ -212,13 +207,12 @@ pub(crate) struct InlineOnly {
 impl InlineOnly {
     pub(crate) fn new() -> InlineOnly {
         InlineOnly {
-            info: ArchiveInfo {
-                format: ArchiveFormat::Json,
-                schema: crate::model::parse_schema_url(
-                    "https://images.lsst.io/schemas/masked_image-1.0.0",
-                )
-                .expect("a valid schema URL"),
-            },
+            info: ArchiveInfo::from_schema_url(
+                ArchiveFormat::Json,
+                "https://images.lsst.io/schemas/masked_image-1.0.0",
+                None,
+            )
+            .expect("a valid schema URL"),
         }
     }
 }
@@ -257,7 +251,7 @@ mod tests {
         );
         let bytes = std::fs::read(path).unwrap();
         assert_eq!(
-            open_archive(&bytes).unwrap().info().format,
+            open_archive(&bytes).unwrap().info().format(),
             ArchiveFormat::Fits
         );
         assert!(matches!(

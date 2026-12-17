@@ -115,7 +115,8 @@ It lets a reader seek straight to any HDU without walking the file.
 A published schema version never changes its URL, so existing files, and the core schemas that moved to `tadpl`, still use `https://images.lsst.io/schemas/`.
 New versions of the `tadpl` core schemas will use `https://tadpl.lsst.io/schemas/`, and other packages mint URLs under their own sites.
 So identify the schema by the trailing `<name>-<version>`, never by the host.
-Python checks only the `https://{host}/.../schemas/{name}-{version}` form (`ArchiveInfo.from_schema_url` in `tadpl/python/tadpl/serialization/_input_archive.py`).
+Python checks only the `https://{host}/.../schemas/{name}-{version}` form (`ArchiveInfo.from_schema_url` in `tadpl/python/tadpl/serialization/_input_archive.py`), on `DATAMODL` and on the top-level `schema_url` of a JSON archive.
+The crate's `ArchiveInfo::from_schema_url` ports that check, including the parsing `lsst.resources.ResourcePath` and `urllib.parse` apply to the URL, and `ArchiveInfo` holds the fields Python's does: the schema URL, name and version, and the container format version.
 
 ### The JSON HDU
 
@@ -242,7 +243,7 @@ Python reference: `TransformSerializationModel.deserialize`, `Transform.from_fit
 ### Versioning
 
 The rule from `tadpl/doc/schema-versioning.rst`: reject a node when its on-disk `min_read_version` is greater than the major version of that schema the reader supports.
-The on-disk `schema_version` major is deliberately not checked.
+The on-disk `schema_version` major is deliberately not checked, but every archive tree must carry a `schema_version`: Python refuses an unstamped tree read from an archive (`ArchiveTree._migrate_from_older_major` in `tadpl/python/tadpl/serialization/_common.py`), and so does the crate, for the product and every image, mask, sky projection and transform node, in Python's validation order.
 No migrations are registered for any of these schemas today.
 
 Each backend also stamps its container layout: `FMTVER` in the FITS primary header, `FORMAT_VERSION` in NDF, nothing in JSON.
@@ -357,7 +358,7 @@ The crate mirrors that split with a public, object-safe trait:
 
 ```rust
 pub trait InputArchive {
-    fn info(&self) -> &ArchiveInfo;                              // format, schema name and version, from the top-level stamp
+    fn info(&self) -> &ArchiveInfo;                              // format, schema URL, name and version, format version
     fn tree(&self) -> Result<TreeSource>;                        // the top-level tree
     fn pointer(&self, pointer: &PointerModel) -> Result<TreeSource>;  // a separately stored subtree
     fn read_array(&self, reference: &ArrayReference) -> Result<NdArray>;

@@ -1,7 +1,9 @@
 //! Schema stamp checks that decide whether a tree's masked-image core may be read.
 
 use crate::error::{Error, Result};
-use crate::model::{MaskedImageTree, SchemaId, SkyProjectionModel, parse_schema_url};
+use crate::model::{
+    ImageModel, MaskedImageTree, SchemaId, SkyProjectionModel, TransformModel, parse_schema_url,
+};
 
 /// Major version of every schema this crate can read.
 const SUPPORTED_MAJOR: u64 = 1;
@@ -19,15 +21,30 @@ pub struct DataModel {
 
 /// Check a node's schema stamp against the schema and reader major version it must have.
 ///
-/// Fails if the node has no schema URL, names a schema other than `expected`,
-/// or needs a reader major version above `supported_major`.
+/// Fails if the node has no `schema_version`, as Python refuses an unstamped tree it reads
+/// from an archive, if it has no schema URL or one naming a schema other than `expected`,
+/// or if it needs a reader major version above `supported_major`.
 /// Product crates call this for their own nodes.
 pub fn check_stamp(
     expected: &str,
     schema_url: Option<&str>,
+    schema_version: Option<&str>,
     min_read_version: u64,
     supported_major: u64,
 ) -> Result<SchemaId> {
+    let id = check_stamped(expected, schema_url, schema_version)?;
+    check_min_read_version(&id.name, min_read_version, supported_major)?;
+    Ok(id)
+}
+
+/// Check what Python checks before reading a node's fields: the `schema_version` stamp,
+/// and here also that the schema URL names `expected`.
+fn check_stamped(
+    expected: &str,
+    schema_url: Option<&str>,
+    schema_version: Option<&str>,
+) -> Result<SchemaId> {
+    require_schema_version(expected, schema_version)?;
     let url =
         schema_url.ok_or_else(|| Error::Invalid(format!("{expected} node has no schema URL")))?;
     let id = parse_schema_url(url)?;
@@ -37,85 +54,114 @@ pub fn check_stamp(
             id.name
         )));
     }
-    if min_read_version > supported_major {
-        return Err(Error::UnsupportedVersion {
-            schema: id.name,
-            min_read_version,
-            supported: supported_major,
-        });
-    }
     Ok(id)
 }
 
-fn check_transform(schema_url: Option<&str>, min_read_version: u64) -> Result<SchemaId> {
-    check_stamp("transform", schema_url, min_read_version, SUPPORTED_MAJOR)
+/// Refuse a tree without `schema_version`, with the message of Python's
+/// `ArchiveTree._migrate_from_older_major`.
+fn require_schema_version(name: &str, schema_version: Option<&str>) -> Result<()> {
+    if schema_version.is_none() {
+        return Err(Error::Invalid(format!(
+            "{name}: archive tree has no schema_version; unstamped archive data is not supported."
+        )));
+    }
+    Ok(())
 }
 
-fn check_sky_projection(node: &SkyProjectionModel) -> Result<()> {
+/// Refuse a tree that needs a reader major version above `supported`.
+fn check_min_read_version(name: &str, min_read_version: u64, supported: u64) -> Result<()> {
+    if min_read_version > supported {
+        return Err(Error::UnsupportedVersion {
+            schema: name.to_owned(),
+            min_read_version,
+            supported,
+        });
+    }
+    Ok(())
+}
+
+/// Check a transform node, which nests no other node.
+fn check_transform(node: &TransformModel) -> Result<()> {
     check_stamp(
-        "sky_projection",
+        "transform",
         node.schema_url.as_deref(),
+        node.schema_version.as_deref(),
         node.min_read_version,
         SUPPORTED_MAJOR,
     )?;
-    let transform = &node.pixel_to_sky;
-    check_transform(transform.schema_url.as_deref(), transform.min_read_version)?;
-    if let Some(transform) = &node.fits_approximation {
-        check_transform(transform.schema_url.as_deref(), transform.min_read_version)?;
-    }
     Ok(())
+}
+
+/// Check a sky projection node and its transforms, in Python's validation order.
+fn check_sky_projection(node: &SkyProjectionModel) -> Result<()> {
+    let id = check_stamped(
+        "sky_projection",
+        node.schema_url.as_deref(),
+        node.schema_version.as_deref(),
+    )?;
+    check_transform(&node.pixel_to_sky)?;
+    if let Some(transform) = &node.fits_approximation {
+        check_transform(transform)?;
+    }
+    check_min_read_version(&id.name, node.min_read_version, SUPPORTED_MAJOR)
 }
 
 fn check_optional_sky_projection(node: Option<&SkyProjectionModel>) -> Result<()> {
     node.map_or(Ok(()), check_sky_projection)
 }
 
+/// Check an image or mask node and the sky projection it may nest, in Python's validation order.
+fn check_plane(
+    expected: &str,
+    schema_url: Option<&str>,
+    schema_version: Option<&str>,
+    min_read_version: u64,
+    sky_projection: Option<&SkyProjectionModel>,
+) -> Result<()> {
+    let id = check_stamped(expected, schema_url, schema_version)?;
+    check_optional_sky_projection(sky_projection)?;
+    check_min_read_version(&id.name, min_read_version, SUPPORTED_MAJOR)
+}
+
+fn check_image(node: &ImageModel) -> Result<()> {
+    check_plane(
+        "image",
+        node.schema_url.as_deref(),
+        node.schema_version.as_deref(),
+        node.min_read_version,
+        node.sky_projection.as_ref(),
+    )
+}
+
 /// Check every node of the masked-image core and the product that holds it.
 ///
-/// The image, mask, variance, every sky projection and every transform must
-/// have the schema they are used as and a supported major version.
-/// Only the `masked_image` product is known here, so its own
-/// `min_read_version` is checked too; any other product opens on the node
-/// checks alone.
+/// The checks run in the order Python validates the tree: the product's `schema_version`
+/// first, then the image, mask, variance and sky projection nodes, each with its nested
+/// nodes before its own `min_read_version`, and the product's `min_read_version` last.
+/// Every node must carry a `schema_version`, have the schema it is used as and need a
+/// supported reader major version.
+/// Only the `masked_image` product is known here, so only its own `min_read_version` is
+/// checked; any other product opens on the other checks alone.
 pub(crate) fn check_core(tree: &dyn MaskedImageTree) -> Result<DataModel> {
-    let image = tree.image();
-    check_stamp(
-        "image",
-        image.schema_url.as_deref(),
-        image.min_read_version,
-        SUPPORTED_MAJOR,
-    )?;
-    check_optional_sky_projection(image.sky_projection.as_ref())?;
-    let variance = tree.variance();
-    check_stamp(
-        "image",
-        variance.schema_url.as_deref(),
-        variance.min_read_version,
-        SUPPORTED_MAJOR,
-    )?;
-    check_optional_sky_projection(variance.sky_projection.as_ref())?;
-    let mask = tree.mask();
-    check_stamp(
-        "mask",
-        mask.schema_url.as_deref(),
-        mask.min_read_version,
-        SUPPORTED_MAJOR,
-    )?;
-    check_optional_sky_projection(mask.sky_projection.as_ref())?;
-    check_optional_sky_projection(tree.sky_projection())?;
-
     let product = parse_schema_url(
         tree.schema_url()
             .ok_or_else(|| Error::Invalid("tree has no schema URL".to_owned()))?,
     )?;
+    require_schema_version(&product.name, tree.schema_version())?;
+    check_image(tree.image())?;
+    let mask = tree.mask();
+    check_plane(
+        "mask",
+        mask.schema_url.as_deref(),
+        mask.schema_version.as_deref(),
+        mask.min_read_version,
+        mask.sky_projection.as_ref(),
+    )?;
+    check_image(tree.variance())?;
+    check_optional_sky_projection(tree.sky_projection())?;
     let known = product.name == "masked_image";
     if known {
-        check_stamp(
-            "masked_image",
-            tree.schema_url(),
-            tree.min_read_version(),
-            SUPPORTED_MAJOR,
-        )?;
+        check_min_read_version(&product.name, tree.min_read_version(), SUPPORTED_MAJOR)?;
     }
     Ok(DataModel {
         name: product.name,
@@ -178,6 +224,83 @@ mod tests {
         }
     }
 
+    /// Each node of the dp2 tree, with the schema it is checked as, and a way to reach it.
+    type NodeEdit = fn(&mut MaskedImageModel, &dyn Fn(&mut Option<String>, &mut u64));
+
+    fn nodes() -> Vec<(&'static str, &'static str, NodeEdit)> {
+        fn projection(tree: &mut MaskedImageModel) -> &mut SkyProjectionModel {
+            tree.sky_projection.as_mut().unwrap()
+        }
+        vec![
+            ("product", "visit_image", |t, f| {
+                f(&mut t.schema_version, &mut t.min_read_version)
+            }),
+            ("image", "image", |t, f| {
+                f(&mut t.image.schema_version, &mut t.image.min_read_version)
+            }),
+            ("mask", "mask", |t, f| {
+                f(&mut t.mask.schema_version, &mut t.mask.min_read_version)
+            }),
+            ("variance", "image", |t, f| {
+                f(
+                    &mut t.variance.schema_version,
+                    &mut t.variance.min_read_version,
+                )
+            }),
+            ("sky_projection", "sky_projection", |t, f| {
+                let p = projection(t);
+                f(&mut p.schema_version, &mut p.min_read_version)
+            }),
+            ("pixel_to_sky", "transform", |t, f| {
+                let p = &mut projection(t).pixel_to_sky;
+                f(&mut p.schema_version, &mut p.min_read_version)
+            }),
+            ("fits_approximation", "transform", |t, f| {
+                let p = projection(t);
+                let mut approximation = p.pixel_to_sky.clone();
+                f(
+                    &mut approximation.schema_version,
+                    &mut approximation.min_read_version,
+                );
+                p.fits_approximation = Some(approximation);
+            }),
+            ("image.sky_projection", "sky_projection", |t, f| {
+                let mut p = projection(t).clone();
+                f(&mut p.schema_version, &mut p.min_read_version);
+                t.image.sky_projection = Some(p);
+            }),
+            ("mask.sky_projection", "sky_projection", |t, f| {
+                let mut p = projection(t).clone();
+                f(&mut p.schema_version, &mut p.min_read_version);
+                t.mask.sky_projection = Some(p);
+            }),
+            ("variance.sky_projection", "sky_projection", |t, f| {
+                let mut p = projection(t).clone();
+                f(&mut p.schema_version, &mut p.min_read_version);
+                t.variance.sky_projection = Some(p);
+            }),
+        ]
+    }
+
+    #[test]
+    fn unstamped_nodes_are_refused() {
+        for (node, schema, edit) in nodes() {
+            let mut tree = dp2();
+            edit(&mut tree, &|version, _| *version = None);
+            match check_core(&tree) {
+                Err(Error::Invalid(message)) => assert_eq!(
+                    message,
+                    format!(
+                        "{schema}: archive tree has no schema_version; \
+                         unstamped archive data is not supported."
+                    ),
+                    "{node}"
+                ),
+                other => panic!("{node}: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn too_new_node_is_rejected() {
         let mut tree = dp2();
@@ -231,11 +354,11 @@ mod tests {
     fn check_stamp_for_product_crates() {
         let url = format!("{SCHEMAS}/visit_image-1.1.0");
         assert!(matches!(
-            check_stamp("visit_image", Some(&url), 2, 1),
+            check_stamp("visit_image", Some(&url), Some("1.1.0"), 2, 1),
             Err(Error::UnsupportedVersion { .. })
         ));
         assert_eq!(
-            check_stamp("visit_image", Some(&url), 1, 1).unwrap(),
+            check_stamp("visit_image", Some(&url), Some("1.1.0"), 1, 1).unwrap(),
             SchemaId {
                 name: "visit_image".to_owned(),
                 version: "1.1.0".to_owned(),

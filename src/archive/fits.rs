@@ -15,7 +15,7 @@ use ndarray::{ArrayD, IxDyn};
 
 use super::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource};
 use crate::error::{Error, Result};
-use crate::model::{ArrayReference, ArraySource, NumberType, PointerModel, parse_schema_url};
+use crate::model::{ArrayReference, ArraySource, NumberType, PointerModel};
 
 /// Newest `FMTVER` of the FITS container layout this reader understands.
 const SUPPORTED_FMTVER: i64 = 1;
@@ -171,6 +171,10 @@ pub(crate) struct FitsArchive<'a> {
 
 impl<'a> FitsArchive<'a> {
     /// Index every HDU and check the container stamp in the primary header.
+    ///
+    /// The checks follow Python's FITS backend in its order: `FMTVER` must be present,
+    /// a `DATAMODL` that Python treats as true must pass [`ArchiveInfo::from_schema_url`],
+    /// `FMTVER` must not be newer than this reader, and `DATAMODL` must be present.
     pub fn open(bytes: &'a [u8]) -> Result<Self> {
         let mut hdus = Vec::new();
         let mut stamp = None;
@@ -192,21 +196,23 @@ impl<'a> FitsArchive<'a> {
         }
         let (datamodl, fmtver): (Option<String>, Option<i64>) =
             stamp.ok_or_else(|| Error::Invalid("file has no primary HDU".into()))?;
-        let datamodl =
-            datamodl.ok_or_else(|| Error::Invalid("not a tadpl FITS file: no DATAMODL".into()))?;
-        let fmtver =
-            fmtver.ok_or_else(|| Error::Invalid("not a tadpl FITS file: no FMTVER".into()))?;
+        let fmtver = fmtver.ok_or_else(|| {
+            Error::Invalid("This is not a tadpl FITS archive (no FMTVER card).".into())
+        })?;
+        let info = datamodl
+            .filter(|url| !url.is_empty())
+            .map(|url| ArchiveInfo::from_schema_url(ArchiveFormat::Fits, &url, Some(fmtver)))
+            .transpose()?;
         if fmtver > SUPPORTED_FMTVER {
             return Err(Error::UnsupportedVersion {
-                schema: "fits container".into(),
+                schema: "fits".into(),
                 min_read_version: u64::try_from(fmtver).unwrap_or(u64::MAX),
-                supported: SUPPORTED_FMTVER as u64,
+                supported: SUPPORTED_FMTVER.unsigned_abs(),
             });
         }
-        let info = ArchiveInfo {
-            format: ArchiveFormat::Fits,
-            schema: parse_schema_url(&datamodl)?,
-        };
+        let info = info.ok_or_else(|| {
+            Error::Invalid("This is not a tadpl FITS archive (no DATAMODL card).".into())
+        })?;
         Ok(Self { bytes, hdus, info })
     }
 
@@ -475,13 +481,14 @@ mod tests {
         let tree: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
         assert_eq!(tree.image.yx0, [0, 0]);
         assert!(matches!(archive.json_row(1), Err(Error::Invalid(_))));
-        let schema = parse_schema_url("https://example.org/schemas/visit_image-1.1.0").unwrap();
         assert_eq!(
             archive.info(),
-            &ArchiveInfo {
-                format: ArchiveFormat::Fits,
-                schema
-            }
+            &ArchiveInfo::from_schema_url(
+                ArchiveFormat::Fits,
+                "https://images.lsst.io/schemas/visit_image-1.1.0",
+                Some(1),
+            )
+            .unwrap()
         );
     }
 
@@ -502,20 +509,65 @@ mod tests {
         assert!(count >= 15);
     }
 
+    fn invalid_message(bytes: &[u8]) -> String {
+        match FitsArchive::open(bytes) {
+            Err(Error::Invalid(message)) => message,
+            Err(other) => panic!("expected Error::Invalid, got {other:?}"),
+            Ok(_) => panic!("expected Error::Invalid, got an archive"),
+        }
+    }
+
     #[test]
     fn container_checks() {
         let bytes = fixture("visit_image-1.1.0-dp2.fits");
+        let no_datamodl = "This is not a tadpl FITS archive (no DATAMODL card).";
         let no_model = patch(&bytes, b"DATAMODL", b"XATAMODL");
-        assert!(matches!(
-            FitsArchive::open(&no_model),
-            Err(Error::Invalid(_))
-        ));
+        assert_eq!(invalid_message(&no_model), no_datamodl);
+        let value = b"'https://images.lsst.io/schemas/visit_image-1.1.0' / Schema URL.";
+        let mut blank = b"''".to_vec();
+        blank.resize(value.len(), b' ');
+        assert_eq!(invalid_message(&patch(&bytes, value, &blank)), no_datamodl);
+        let no_fmtver = patch(&bytes, b"FMTVER  =", b"XMTVER  =");
+        assert_eq!(
+            invalid_message(&no_fmtver),
+            "This is not a tadpl FITS archive (no FMTVER card)."
+        );
         let card = b"FMTVER  =                    1";
         let newer = patch(&bytes, card, b"FMTVER  =                    2");
         assert!(matches!(
             FitsArchive::open(&newer),
             Err(Error::UnsupportedVersion { .. })
         ));
+        assert!(matches!(
+            FitsArchive::open(&patch(&newer, b"DATAMODL", b"XATAMODL")),
+            Err(Error::UnsupportedVersion { .. })
+        ));
+    }
+
+    #[test]
+    fn datamodl_must_be_a_tadpl_schema_url() {
+        let bytes = fixture("visit_image-1.1.0-dp2.fits");
+        let url = b"https://images.lsst.io/schemas/visit_image-1.1.0";
+        let foreign = patch(
+            &bytes,
+            url,
+            b"https://images.lsst.io/schemax/visit_image-1.1.0",
+        );
+        let message = "Schema URL 'https://images.lsst.io/schemax/visit_image-1.1.0' does not \
+                       have the required https://{host}/.../schemas/{name}-{version} form; \
+                       this file was not written by tadpl.";
+        assert_eq!(invalid_message(&foreign), message);
+        let card = b"FMTVER  =                    1";
+        let newer = patch(&foreign, card, b"FMTVER  =                    2");
+        assert_eq!(invalid_message(&newer), message);
+        let prefix = b"https://images.lsst.io/schemas/";
+        let bare = patch(&bytes, prefix, &[b' '; 31]);
+        let got = invalid_message(&bare);
+        let want = format!(
+            "Schema URL '{}visit_image-1.1.0' does not have",
+            " ".repeat(31)
+        );
+        assert!(got.starts_with(&want), "{got}");
     }
 
     fn f32_image(archive: &FitsArchive, extname: &str) -> ndarray::ArrayD<f32> {
@@ -744,10 +796,12 @@ mod tests {
         let archive = |hdu| FitsArchive {
             bytes: &[0; 64],
             hdus: vec![hdu],
-            info: ArchiveInfo {
-                format: ArchiveFormat::Fits,
-                schema: parse_schema_url("visit_image-1.0.0").unwrap(),
-            },
+            info: ArchiveInfo::from_schema_url(
+                ArchiveFormat::Fits,
+                "https://images.lsst.io/schemas/visit_image-1.0.0",
+                Some(1),
+            )
+            .unwrap(),
         };
         // Row offset overflows.
         assert!(matches!(
