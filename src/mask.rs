@@ -6,7 +6,6 @@ use crate::archive::InputArchive;
 use crate::archive::NdArray;
 use crate::error::{Error, Result};
 use crate::geom::Bbox;
-use crate::image::checked_bbox;
 use crate::model::{MaskModel, PlainArray};
 
 /// Number of planes stored in each on-disk integer array.
@@ -144,7 +143,7 @@ impl Mask {
         );
         let array = unpack_chunks(&chunks, &schema)?;
         let (ny, nx, _) = array.dim();
-        let bbox = checked_bbox([ny, nx], model.yx0)?;
+        let bbox = Bbox::from_shape([ny, nx], model.yx0)?;
         Ok(Mask {
             array,
             schema,
@@ -228,7 +227,7 @@ mod tests {
         let mask = Mask {
             array: packed,
             schema,
-            bbox: Bbox::from_shape([1, 1], [0, 0]),
+            bbox: Bbox::from_shape([1, 1], [0, 0]).unwrap(),
         };
         assert_eq!(mask.get("P30").unwrap(), array![[true]]);
         assert_eq!(mask.get("P38").unwrap(), array![[true]]);
@@ -352,16 +351,10 @@ mod json_tests {
         let model: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
         let mask = Mask::from_model(&model.mask, &archive).unwrap();
         let [y0, x0] = mask.bbox().start();
-        let bbox = Bbox {
-            y: Interval {
-                start: y0 + 2,
-                stop: y0 + 9,
-            },
-            x: Interval {
-                start: x0 + 3,
-                stop: x0 + 12,
-            },
-        };
+        let bbox = Bbox::new(
+            Interval::new(y0 + 2, y0 + 9).unwrap(),
+            Interval::new(x0 + 3, x0 + 12).unwrap(),
+        );
         let sub = mask.subset(&bbox).unwrap();
         assert_eq!(sub.bbox(), &bbox);
         assert_eq!(sub.planes(), mask.planes());
@@ -374,7 +367,7 @@ mod json_tests {
             names += 1;
         }
         assert!(names > 0);
-        let outside = Bbox::from_shape([100, 100], [y0, x0]);
+        let outside = Bbox::from_shape([100, 100], [y0, x0]).unwrap();
         assert!(matches!(mask.subset(&outside), Err(Error::OutOfBounds(_))));
     }
 

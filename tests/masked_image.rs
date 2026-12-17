@@ -69,16 +69,10 @@ fn subset_keeps_projection_and_pixels() {
 
     let mi = MaskedImage::read(data_dir().join("fits/visit_image-1.1.0-dp2.fits")).unwrap();
     let [y0, x0] = mi.image.bbox.start();
-    let bbox = Bbox {
-        y: Interval {
-            start: y0 + 3,
-            stop: y0 + 11,
-        },
-        x: Interval {
-            start: x0 + 2,
-            stop: x0 + 13,
-        },
-    };
+    let bbox = Bbox::new(
+        Interval::new(y0 + 3, y0 + 11).unwrap(),
+        Interval::new(x0 + 2, x0 + 13).unwrap(),
+    );
     let sub = mi.subset(&bbox).unwrap();
     for (full, part) in [(&mi.image, &sub.image), (&mi.variance, &sub.variance)] {
         assert_eq!(part.bbox, bbox);
@@ -112,6 +106,6 @@ fn subset_keeps_projection_and_pixels() {
     assert_eq!(want.0[0].to_bits(), got.0[0].to_bits());
     assert_eq!(want.1[0].to_bits(), got.1[0].to_bits());
 
-    let too_big = Bbox::from_shape([100, 100], [y0, x0]);
+    let too_big = Bbox::from_shape([100, 100], [y0, x0]).unwrap();
     assert!(matches!(mi.subset(&too_big), Err(Error::OutOfBounds(_))));
 }

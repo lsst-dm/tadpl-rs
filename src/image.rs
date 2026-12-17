@@ -76,19 +76,6 @@ pub struct Image {
     pub bbox: Bbox,
 }
 
-/// Bounding box of an array of `shape` whose first pixel is at `yx0`.
-///
-/// The box must not overflow the pixel coordinates.
-pub(crate) fn checked_bbox(shape: [usize; 2], yx0: [i64; 2]) -> Result<Bbox> {
-    for (n, start) in shape.into_iter().zip(yx0) {
-        i64::try_from(n)
-            .ok()
-            .and_then(|n| start.checked_add(n))
-            .ok_or_else(|| Error::Invalid("array extent overflows the pixel grid".into()))?;
-    }
-    Ok(Bbox::from_shape(shape, yx0))
-}
-
 impl ImageArray {
     /// A copy of the rows and columns in the given index ranges.
     fn slice(&self, [y, x]: [std::ops::Range<usize>; 2]) -> ImageArray {
@@ -134,7 +121,7 @@ impl Image {
             ArrayData::Inline(value) => (decode_inline(value)?, None),
         };
         let array = ImageArray::try_from(nd)?;
-        let bbox = checked_bbox(array.shape(), model.yx0)?;
+        let bbox = Bbox::from_shape(array.shape(), model.yx0)?;
         Ok(Image { array, unit, bbox })
     }
 }
@@ -143,21 +130,32 @@ mod tests {
     use super::*;
     use ndarray::ArrayD;
 
+    use crate::archive::InlineOnly;
+
+    #[test]
+    fn zero_size_image_is_refused() {
+        for data in ["[[]]", "[[], []]"] {
+            let text =
+                format!(r#"{{"data": {{"data": {data}, "datatype": "float32"}}, "yx0": [0, 0]}}"#);
+            let model: ImageModel = crate::model::parse_tree(&text).unwrap();
+            match Image::from_model(&model, &InlineOnly::new()) {
+                Err(Error::Invalid(message)) => {
+                    assert!(
+                        message.contains("Interval must have positive size"),
+                        "{message}"
+                    )
+                }
+                other => panic!("{data}: {other:?}"),
+            }
+        }
+    }
+
     #[test]
     fn rank_other_than_two_is_invalid() {
         let a = NdArray::U8(ArrayD::zeros(vec![2, 2, 1]));
         assert!(matches!(ImageArray::try_from(a), Err(Error::Invalid(_))));
         let a = NdArray::F32(ArrayD::zeros(vec![3, 2]));
         assert_eq!(ImageArray::try_from(a).unwrap().shape(), [3, 2]);
-    }
-
-    #[test]
-    fn extent_overflow_is_invalid() {
-        assert!(matches!(
-            checked_bbox([2, 2], [i64::MAX, 0]),
-            Err(Error::Invalid(_))
-        ));
-        assert_eq!(checked_bbox([2, 3], [1, 2]).unwrap().shape(), [2, 3]);
     }
 
     #[test]
@@ -175,16 +173,10 @@ mod tests {
         let model: MaskedImageModel = archive.tree().unwrap().parse().unwrap();
         let image = Image::from_model(&model.image, &archive).unwrap();
         let [y0, x0] = image.bbox.start();
-        let bbox = Bbox {
-            y: Interval {
-                start: y0 + 2,
-                stop: y0 + 9,
-            },
-            x: Interval {
-                start: x0 + 3,
-                stop: x0 + 12,
-            },
-        };
+        let bbox = Bbox::new(
+            Interval::new(y0 + 2, y0 + 9).unwrap(),
+            Interval::new(x0 + 3, x0 + 12).unwrap(),
+        );
         let sub = image.subset(&bbox).unwrap();
         assert_eq!(sub.bbox, bbox);
         assert_eq!(sub.unit, image.unit);
@@ -192,18 +184,7 @@ mod tests {
             panic!("expected F32");
         };
         assert_eq!(part, full.slice(ndarray::s![2..9, 3..12]));
-        let outside = Bbox::from_shape([100, 100], [y0, x0]);
+        let outside = Bbox::from_shape([100, 100], [y0, x0]).unwrap();
         assert!(matches!(image.subset(&outside), Err(Error::OutOfBounds(_))));
-        let inverted = Bbox {
-            y: Interval {
-                start: y0 + 5,
-                stop: y0 + 3,
-            },
-            x: bbox.x,
-        };
-        assert!(matches!(
-            image.subset(&inverted),
-            Err(Error::OutOfBounds(_))
-        ));
     }
 }

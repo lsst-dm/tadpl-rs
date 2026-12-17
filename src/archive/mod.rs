@@ -202,6 +202,48 @@ fn integers<T: TryFrom<i64>>(values: &[f64]) -> Result<Vec<T>> {
         .collect()
 }
 
+/// An archive with no tree and no stored arrays, for tests whose models hold inline arrays only.
+#[cfg(test)]
+pub(crate) struct InlineOnly {
+    info: ArchiveInfo,
+}
+
+#[cfg(test)]
+impl InlineOnly {
+    pub(crate) fn new() -> InlineOnly {
+        InlineOnly {
+            info: ArchiveInfo {
+                format: ArchiveFormat::Json,
+                schema: crate::model::parse_schema_url(
+                    "https://images.lsst.io/schemas/masked_image-1.0.0",
+                )
+                .expect("a valid schema URL"),
+            },
+        }
+    }
+}
+
+#[cfg(test)]
+impl InputArchive for InlineOnly {
+    fn info(&self) -> &ArchiveInfo {
+        &self.info
+    }
+
+    fn tree(&self) -> Result<TreeSource> {
+        Err(Error::Unsupported("this archive has no tree".into()))
+    }
+
+    fn pointer(&self, _pointer: &PointerModel) -> Result<TreeSource> {
+        Err(Error::Unsupported("this archive has no pointers".into()))
+    }
+
+    fn read_array(&self, _reference: &ArrayReference) -> Result<NdArray> {
+        Err(Error::Unsupported(
+            "this archive has no stored arrays".into(),
+        ))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
