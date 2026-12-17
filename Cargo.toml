@@ -13,8 +13,11 @@ json = []
 
 [dependencies]
 # fitsrs master decodes quantized floating-point tiles wrongly (fitsrs
-# issue #49), so this pins a clone carrying PR #52 and the issue #49 fixes.
-fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "fd67ba5523a97403263beb548562e8d1d6c17432", optional = true }
+# issue #49), so this pins a clone carrying PR #52, the issue #49 fixes and
+# PR #53.
+# PR #53 makes tile-compressed integers come back unscaled; without it int32
+# mask values above 2^24 are rounded through f32.
+fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "bc9616c159f8d02786e9ba93caee736a497b56c6", optional = true }
 json5 = "1.3.8"
 ndarray = "0.17.2"
 serde = { version = "1.0.230", features = ["derive"] }
