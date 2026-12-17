@@ -154,6 +154,7 @@ Where execution departed from the task text below, this list is the record.
 - Task 5b (added): a fixture whose mask sets planes in the top bits of an `int32` element, with a test that reads them exactly.
 - Task 7: a stored FrameSet stays a FrameSet as its step, the GRID FrameSet's sky frame leaves `System` unset as Python's `SkyFrame("")` does, points AST cannot convert become `NaN`, empty input gives empty output, coordinates are standardized as Python's `Transform.apply_forward`/`apply_inverse` do, and the pixel-unit and ICRS checks apply only to `pixel_to_sky`, as in `SkyProjection.__init__`.
 - Task 8b (added): `Image`, `Mask` and `MaskedImage` gain `subset(&Bbox)`, as Python's `__getitem__` with a `Box`, with `Interval`/`Bbox` `contains` and `slice_within` and `Error::OutOfBounds`.
+- Task 8c (added): `MaskedImage::new` checks the variance unit against the image unit through AST's unit support, as Python's `MaskedImage.__init__` does, and fills in a missing variance unit with AST's normalized square of the image unit.
 - Task 9 used ticket DM-57505: `tadpl` 7908e75 and `lsst.images` f969abf on `tickets/DM-57505`, not merged.
 - Task 10 used a DP2 visit image and a DP2 cell coadd supplied by the user; `make_fixtures.py` takes one path per `--real`.
 - Final review fixes (2026-12-17), one line per change:

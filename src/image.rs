@@ -102,6 +102,12 @@ impl Image {
         self.unit.as_deref()
     }
 
+    /// This image with its unit set to `unit`.
+    pub(crate) fn with_unit(mut self, unit: String) -> Image {
+        self.unit = Some(unit);
+        self
+    }
+
     /// Pixel region the array covers.
     pub fn bbox(&self) -> &Bbox {
         &self.bbox

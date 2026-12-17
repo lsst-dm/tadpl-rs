@@ -116,3 +116,60 @@ fn deeply_nested_json_is_an_error() {
         Err(Error::Json(_))
     ));
 }
+
+/// The dp2 visit-image fixture's text with `edit` applied, read as a masked image.
+fn read_edited(edit: impl FnOnce(String) -> String) -> Result<MaskedImage, Error> {
+    let path = data_dir().join("json/visit_image/visit_image-1.1.0-dp2.json");
+    let text = fs::read_to_string(path).unwrap();
+    assert_eq!(text.matches("\"unit\": \"nJy\"").count(), 1);
+    assert_eq!(text.matches("\"unit\": \"nJy**2\"").count(), 1);
+    MaskedImage::from_bytes(edit(text).as_bytes())
+}
+
+/// `text` with the quantity holding `unit_entry` replaced by the bare array inside it.
+fn without_unit(text: &str, unit_entry: &str) -> String {
+    let unit_at = text.find(unit_entry).unwrap();
+    let value_at = text[..unit_at].rfind("\"value\":").unwrap();
+    let wrapper_at = text[..value_at].rfind('{').unwrap();
+    let wrapper_end = unit_at + text[unit_at..].find('}').unwrap() + 1;
+    let array = text[value_at + "\"value\":".len()..unit_at].trim_end();
+    let array = array.strip_suffix(',').unwrap();
+    format!("{}{}{}", &text[..wrapper_at], array, &text[wrapper_end..])
+}
+
+fn invalid_message(result: Result<MaskedImage, Error>) -> String {
+    match result {
+        Err(Error::Invalid(message)) => message,
+        other => panic!("expected Error::Invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn variance_unit_must_be_the_square_of_the_image_unit() {
+    let message = invalid_message(read_edited(|t| {
+        t.replace("\"unit\": \"nJy**2\"", "\"unit\": \"Jy**2\"")
+    }));
+    assert_eq!(
+        message,
+        "Variance unit (Jy**2) should be the square of the image unit (nJy)."
+    );
+}
+
+#[test]
+fn variance_unit_needs_an_image_unit() {
+    let message = invalid_message(read_edited(|t| without_unit(&t, "\"unit\": \"nJy\"")));
+    assert_eq!(message, "Image has no units but variance does (nJy**2).");
+}
+
+#[test]
+fn missing_variance_unit_is_filled_in() {
+    let mi = read_edited(|t| without_unit(&t, "\"unit\": \"nJy**2\"")).unwrap();
+    assert_eq!(mi.image().unit(), Some("nJy"));
+    assert_eq!(mi.variance().unit(), Some("nJy**2"));
+}
+
+#[test]
+fn equivalent_variance_unit_spellings_read_unchanged() {
+    let mi = read_edited(|t| t.replace("\"unit\": \"nJy**2\"", "\"unit\": \"nJy2\"")).unwrap();
+    assert_eq!(mi.variance().unit(), Some("nJy2"));
+}

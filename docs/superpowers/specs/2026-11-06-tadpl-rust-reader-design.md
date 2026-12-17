@@ -576,6 +576,10 @@ The crate should eventually represent every `tadpl` model, not only those inside
 PSFs are the hardest, because PSFEx is C++ and Piff is Python, so evaluating them needs a port or another approach.
 The archive and model layers do not assume a masked image, so new node types can be added beside it.
 
+### Strict unit validation
+
+An option in AST for strict unit validation, matching VOUnit or similar, would let the crate refuse the unit strings that Python refuses.
+
 ## Left to the builder
 
 - Module layout, error types, and how pixel element types are represented (generic `Image<T>` or an enum over `datatype`).
@@ -598,7 +602,10 @@ The archive and model layers do not assume a masked image, so new node types can
   Decompression problems are still reported and fixed upstream rather than worked around in `tadpl`.
 - The `starlink-ast` port has not yet been exercised on the mapping types in real data-release FrameSets.
 - Python's `MaskedImage` requires the variance unit to be the square of the image unit, and supplies that unit when the variance has none.
-  Units are strings in this crate, so it makes only the check that needs no unit algebra: a variance with a unit beside an image without one is refused.
-  A variance with the wrong unit, or none, is read as stored.
+  The `MaskedImage` constructor makes the same checks with the unit support of `starlink-ast`.
+  A variance with a unit beside an image without one is refused.
+  A variance without a unit gets the square of the image unit as AST normalizes it, which can differ from astropy's rendering for compound units, for example `(nJy**2)*electron**-2` for `nJy / electron`, while comparing equal.
+  A variance with a unit is accepted only if AST converts it to the square of the image unit and the conversion simplifies to an identity mapping, so `nJy2` is accepted for `nJy` and `Jy**2` is refused.
+  AST accepts unit names that astropy refuses, since it treats an unknown name as a new base unit, so the crate is more lenient than Python about unrecognized names; a string AST cannot parse at all is refused.
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.

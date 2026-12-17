@@ -9,6 +9,7 @@ pub mod mask;
 pub mod masked_image;
 pub mod model;
 pub mod projection;
+mod units;
 pub mod version;
 
 pub use archive::{ArchiveFormat, ArchiveInfo, InputArchive, NdArray, TreeSource, open_archive};

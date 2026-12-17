@@ -9,6 +9,7 @@ use crate::image::Image;
 use crate::mask::Mask;
 use crate::model::{MaskedImageModel, MaskedImageTree, Opaque};
 use crate::projection::SkyProjection;
+use crate::units;
 use crate::version::{DataModel, check_core};
 
 /// An image with its mask and variance, as stored by any product with a masked-image core.
@@ -30,8 +31,10 @@ impl MaskedImage {
     /// Assemble a masked image from its planes.
     ///
     /// The result has no butler information, which only a file supplies.
-    /// Fails with [`Error::Invalid`] unless the three planes share one bounding box, or if the
-    /// variance has a unit and the image does not, as Python's `MaskedImage.__init__` does.
+    /// Fails with [`Error::Invalid`] unless the three planes share one bounding box, as
+    /// Python's `MaskedImage.__init__` does, and unless the variance unit follows the image unit.
+    /// A variance without a unit gets the square of the image unit as AST writes it,
+    /// and a variance with a unit must be exactly that square; a unit AST cannot parse is invalid.
     pub fn new(
         image: Image,
         mask: Mask,
@@ -40,7 +43,7 @@ impl MaskedImage {
         metadata: Option<Opaque>,
         data_model: DataModel,
     ) -> Result<MaskedImage> {
-        check_planes(&image, &mask, &variance)?;
+        let variance = check_planes(&image, &mask, variance)?;
         Ok(MaskedImage {
             image,
             mask,
@@ -167,13 +170,13 @@ impl MaskedImage {
     }
 }
 
-/// Check that the planes can form one masked image, as Python's `MaskedImage.__init__` does.
+/// Check that the planes can form one masked image, as Python's `MaskedImage.__init__` does,
+/// and return the variance with its unit filled in.
 ///
-/// The three planes must share one bounding box, and the variance may carry a unit only if
-/// the image does.
-/// Python also requires the variance unit to be the square of the image unit; units are
-/// strings here, so that check is not made.
-fn check_planes(image: &Image, mask: &Mask, variance: &Image) -> Result<()> {
+/// The three planes must share one bounding box.
+/// A variance may carry a unit only if the image does, and then the unit must be the square
+/// of the image's; a variance without one gets that square.
+fn check_planes(image: &Image, mask: &Mask, variance: Image) -> Result<Image> {
     if image.bbox() != mask.bbox() {
         return Err(Error::Invalid(format!(
             "Image ({}) and mask ({}) bboxes do not agree.",
@@ -188,14 +191,22 @@ fn check_planes(image: &Image, mask: &Mask, variance: &Image) -> Result<()> {
             variance.bbox()
         )));
     }
-    if image.unit().is_none()
-        && let Some(unit) = variance.unit()
-    {
-        return Err(Error::Invalid(format!(
+    match (image.unit(), variance.unit()) {
+        (None, Some(unit)) => Err(Error::Invalid(format!(
             "Image has no units but variance does ({unit})."
-        )));
+        ))),
+        (Some(image_unit), None) => Ok(variance.with_unit(units::squared(image_unit)?)),
+        (Some(image_unit), Some(variance_unit)) => {
+            if units::is_square_of(variance_unit, image_unit)? {
+                Ok(variance)
+            } else {
+                Err(Error::Invalid(format!(
+                    "Variance unit ({variance_unit}) should be the square of the image unit ({image_unit})."
+                )))
+            }
+        }
+        (None, None) => Ok(variance),
     }
-    Ok(())
 }
 
 #[cfg(test)]
