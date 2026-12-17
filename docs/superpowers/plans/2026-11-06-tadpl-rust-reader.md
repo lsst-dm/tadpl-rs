@@ -166,7 +166,7 @@ Where execution departed from the task text below, this list is the record.
   - Every array is read through `InputArchive::get_array`, which takes a borrowed `ArrayModel`; the FITS backend refuses inline arrays and the JSON backend references, with Python's messages.
   - `parse_tree` refuses trees nesting deeper than 201 levels, the limit of Python's JSON parser before parsing, so hostile JSON cannot exhaust the stack.
   - File-sized buffers are reserved fallibly after checked size arithmetic, so an impossible size is `Error::Invalid`, not a panic or an abort.
-  - FITS array sources are parsed with Python's `FITS_SOURCE_REGEX` grammar, with its Unicode `\w` and `\d` classes as generated tables.
+  - FITS array sources are parsed with Python's `FITS_SOURCE_REGEX` grammar, with ASCII `\w` and `\d` classes.
   - The GRID FrameSet's pixel frame has the unit `pix`, as Python sets it, and a test checks every frame's `Ident`, `Domain`, `Unit` and `Label` against Python's.
   - One table of nodes drives the tests for missing `schema_version`, missing `schema_url` and a too-new `min_read_version` on every node.
   - MSRV is 1.88, `starlink-ast` is pinned to rev `190f103` in the manifest, backend-dependent tests are gated by feature, and CI runs the tests with no backend, each backend alone, and the MSRV toolchain.
