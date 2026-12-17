@@ -77,10 +77,6 @@ fn check_optional_sky_projection(node: Option<&SkyProjectionModel>) -> Result<()
 /// Only the `masked_image` product is known here, so its own
 /// `min_read_version` is checked too; any other product opens on the node
 /// checks alone.
-#[cfg_attr(
-    not(test),
-    expect(dead_code, reason = "crate-internal check used by tests")
-)]
 pub(crate) fn check_core(tree: &dyn MaskedImageTree) -> Result<DataModel> {
     let image = tree.image();
     check_stamp(
