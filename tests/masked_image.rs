@@ -102,3 +102,17 @@ fn subset_keeps_projection_and_pixels() {
     let too_big = Bbox::from_shape([100, 100], [y0, x0]).unwrap();
     assert!(matches!(mi.subset(&too_big), Err(Error::OutOfBounds(_))));
 }
+
+#[test]
+fn deeply_nested_json_is_an_error() {
+    let path = data_dir().join("json/visit_image/visit_image-1.1.0-dp2.json");
+    let text = fs::read_to_string(&path).unwrap();
+    let levels = 10_000;
+    let deep = format!("{}{}", "[".repeat(levels), "]".repeat(levels));
+    let body = text.trim_start().strip_prefix('{').unwrap();
+    let nested = format!("{{\"ignored\": {deep}, {body}");
+    assert!(matches!(
+        MaskedImage::from_bytes(nested.as_bytes()),
+        Err(Error::Json(_))
+    ));
+}

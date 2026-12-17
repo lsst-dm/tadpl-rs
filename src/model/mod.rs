@@ -29,9 +29,100 @@ pub use transform::{
 
 use crate::error::{Error, Result};
 
+/// Deepest nesting of arrays and objects that [`parse_tree`] accepts.
+///
+/// The parser and the deserializers recurse once per level, so deeper text could exhaust
+/// the stack; trees Python writes nest far less deeply.
+pub const MAX_NESTING_DEPTH: usize = 128;
+
 /// Parse JSON text, including the `NaN` and `Infinity` tokens Python writes.
+///
+/// Every tree the crate reads is parsed here.
+/// Fails with [`Error::Json`] if arrays and objects nest deeper than [`MAX_NESTING_DEPTH`],
+/// before any parsing starts.
 pub fn parse_tree<T: DeserializeOwned>(text: &str) -> Result<T> {
+    let depth = nesting_depth(text);
+    if depth > MAX_NESTING_DEPTH {
+        return Err(Error::Json(format!(
+            "arrays and objects nest {depth} deep, beyond the limit of {MAX_NESTING_DEPTH}"
+        )));
+    }
     json5::from_str(text).map_err(|e| Error::Json(e.to_string()))
+}
+
+/// The deepest nesting of `[` and `{` in JSON5 text, outside strings and comments.
+///
+/// Strings are delimited by `"` or `'`, and a backslash in a string escapes the next character.
+/// A `//` comment ends at a line terminator and a `/*` comment at `*/`.
+/// Malformed text is scanned as far as it goes; the parser reports the error.
+pub(crate) fn nesting_depth(text: &str) -> usize {
+    enum State {
+        Code,
+        String { quote: char, escaped: bool },
+        LineComment,
+        BlockComment,
+    }
+    let mut state = State::Code;
+    let mut depth = 0usize;
+    let mut deepest = 0usize;
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        state = match state {
+            State::Code => match c {
+                '[' | '{' => {
+                    depth += 1;
+                    deepest = deepest.max(depth);
+                    State::Code
+                }
+                ']' | '}' => {
+                    depth = depth.saturating_sub(1);
+                    State::Code
+                }
+                '"' | '\'' => State::String {
+                    quote: c,
+                    escaped: false,
+                },
+                '/' if chars.next_if_eq(&'/').is_some() => State::LineComment,
+                '/' if chars.next_if_eq(&'*').is_some() => State::BlockComment,
+                _ => State::Code,
+            },
+            State::String { quote, escaped } => {
+                if escaped {
+                    State::String {
+                        quote,
+                        escaped: false,
+                    }
+                } else if c == '\\' {
+                    State::String {
+                        quote,
+                        escaped: true,
+                    }
+                } else if c == quote {
+                    State::Code
+                } else {
+                    State::String {
+                        quote,
+                        escaped: false,
+                    }
+                }
+            }
+            State::LineComment => {
+                if matches!(c, '\n' | '\r' | '\u{2028}' | '\u{2029}') {
+                    State::Code
+                } else {
+                    State::LineComment
+                }
+            }
+            State::BlockComment => {
+                if c == '*' && chars.next_if_eq(&'/').is_some() {
+                    State::Code
+                } else {
+                    State::BlockComment
+                }
+            }
+        };
+    }
+    deepest
 }
 
 /// Name and version taken from a schema URL.
@@ -224,6 +315,66 @@ pub(crate) fn one() -> u64 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn nesting_depth_ignores_strings_and_comments() {
+        for (text, depth) in [
+            ("1", 0),
+            ("[]", 1),
+            ("{\"a\": [[{}]]}", 4),
+            ("[\"[[[\", '{{{', \"\\\"[[\", '\\'{{']", 1),
+            ("[// [[[\n[]]", 2),
+            ("[// [[[\r[]]", 2),
+            ("[// [[[\u{2028}[]]", 2),
+            ("[/* [[[ */ [] /*[*/]", 2),
+            ("[/** [ **/[]]", 2),
+            ("[1/2]", 1),
+            ("]]][", 1),
+            ("[\"unterminated [[[", 1),
+        ] {
+            assert_eq!(nesting_depth(text), depth, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn every_json_fixture_is_within_the_nesting_limit() {
+        fn visit(dir: &std::path::Path, count: &mut usize) {
+            for entry in std::fs::read_dir(dir).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    visit(&path, count);
+                } else if path.extension().is_some_and(|e| e == "json") {
+                    let depth = nesting_depth(&std::fs::read_to_string(&path).unwrap());
+                    assert!(depth <= MAX_NESTING_DEPTH, "{}: {depth}", path.display());
+                    *count += 1;
+                }
+            }
+        }
+        let mut count = 0;
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+        visit(&data.join("json"), &mut count);
+        visit(&data.join("reference"), &mut count);
+        assert!(count >= 40, "{count}");
+    }
+
+    #[test]
+    fn parse_tree_limits_nesting() {
+        let nest = |n: usize| format!("{}{}", "[".repeat(n), "]".repeat(n));
+        assert!(parse_tree::<Opaque>(&nest(MAX_NESTING_DEPTH)).is_ok());
+        assert!(matches!(
+            parse_tree::<Opaque>(&nest(MAX_NESTING_DEPTH + 1)),
+            Err(Error::Json(_))
+        ));
+        let objects = format!(
+            "{}1{}",
+            "{\"a\": ".repeat(MAX_NESTING_DEPTH + 1),
+            "}".repeat(MAX_NESTING_DEPTH + 1)
+        );
+        assert!(matches!(
+            parse_tree::<Opaque>(&objects),
+            Err(Error::Json(_))
+        ));
+    }
+
     use std::fs;
     use std::path::PathBuf;
 

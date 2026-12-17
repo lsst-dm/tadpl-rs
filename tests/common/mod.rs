@@ -82,7 +82,7 @@ pub fn data_dir() -> PathBuf {
 
 pub fn load_reference(stem: &str) -> Reference {
     let path = data_dir().join("reference").join(format!("{stem}.json"));
-    json5::from_str(&fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| {
+    tadpl::model::parse_tree(&fs::read_to_string(&path).unwrap()).unwrap_or_else(|e| {
         panic!("{}: {e}", path.display());
     })
 }

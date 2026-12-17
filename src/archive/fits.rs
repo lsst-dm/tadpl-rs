@@ -428,7 +428,7 @@ mod tests {
         let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("tests/data/reference")
             .join(format!("{stem}.json"));
-        json5::from_str(&fs::read_to_string(path).unwrap()).unwrap()
+        parse_tree(&fs::read_to_string(path).unwrap()).unwrap()
     }
 
     /// Replace the first occurrence of `from` with `to`, which must have the same length.
@@ -525,6 +525,27 @@ mod tests {
             Err(other) => panic!("expected Error::Invalid, got {other:?}"),
             Ok(_) => panic!("expected Error::Invalid, got an archive"),
         }
+    }
+
+    #[test]
+    fn every_fixture_tree_is_within_the_nesting_limit() {
+        let mut count = 0;
+        for entry in
+            fs::read_dir(PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/data/fits")).unwrap()
+        {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            let archive = FitsArchive::open(&bytes).unwrap();
+            let TreeSource::Json(text) = archive.tree().unwrap();
+            let depth = crate::model::nesting_depth(&text);
+            assert!(
+                depth <= crate::model::MAX_NESTING_DEPTH,
+                "{}: {depth}",
+                path.display()
+            );
+            count += 1;
+        }
+        assert!(count >= 15);
     }
 
     #[test]

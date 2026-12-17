@@ -773,7 +773,7 @@ mod json_tests {
     #[test]
     fn inline_fixture_matches_reference() {
         let bytes = std::fs::read(FIXTURE).unwrap();
-        let reference: Reference = json5::from_str(
+        let reference: Reference = parse_tree(
             &std::fs::read_to_string(concat!(
                 env!("CARGO_MANIFEST_DIR"),
                 "/tests/data/reference/visit_image-1.1.0-dp2.json"

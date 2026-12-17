@@ -347,7 +347,7 @@ mod tests {
     fn reference(stem: &str) -> Sky {
         let name = stem.rsplit('/').next().unwrap();
         let text = fs::read_to_string(data(&format!("reference/{name}.json"))).unwrap();
-        json5::from_str::<Reference>(&text).unwrap().sky
+        crate::model::parse_tree::<Reference>(&text).unwrap().sky
     }
 
     fn projection(stem: &str) -> SkyProjection {
