@@ -45,7 +45,8 @@ These are calls made in the design discussion, not requirements from the data.
 - HDF5 (NDF) and ASDF archives.
   The archive interface must admit them as further backends.
 - PSFs, aperture corrections, backgrounds, summary statistics, `obs_info`, provenance, noise realizations, mask fractions, and other product-specific components.
-- Partial or cutout reads; whole images are read.
+- Partial or cutout reads from a file; whole images are read.
+  Subsets of an image already in memory, as Python's `image[bbox]`, are supported.
 - Full JSON-schema validation, or re-implementing pydantic validators beyond what the core needs.
 - Rubin-specific product types (`VisitImage`, `DifferenceImage`, `CellCoadd`).
   They belong in `lsst-images-rs`, and this crate's public API must let that crate build them (see Designing for later work).
@@ -67,7 +68,9 @@ These were decided by the project owner during the discussion.
 - FITS reading uses the CDS [`fitsrs`](https://github.com/cds-astro/fitsrs) crate.
   [PR #48](https://github.com/cds-astro/fitsrs/pull/48) (merged 2026-11-09) fixed reading these files' tile-compressed HDUs.
   Master still decodes quantized floating-point tiles wrongly ([issue #49](https://github.com/cds-astro/fitsrs/issues/49); see Risks and unknowns).
-  Depend on fitsrs from git at a revision that has [PR #52](https://github.com/cds-astro/fitsrs/pull/52) and the issue #49 fixes, until those are merged and released.
+  Depend on fitsrs from git at `timj/fitsrs` `f6f09e4`, the branch of [cds-astro/fitsrs PR #57](https://github.com/cds-astro/fitsrs/pull/57), until that is merged and released.
+  The branch builds on master, which has [PR #52](https://github.com/cds-astro/fitsrs/pull/52), the issue #49 fixes and [PR #53](https://github.com/cds-astro/fitsrs/pull/53).
+  PR #53 returns tile-compressed integers unscaled; without it, int32 mask values above 2^24 are rounded through `f32`.
 - AST uses the `starlink-ast` crate from the pure-Rust port (`Starlink/starlink-ast-rs` on GitHub, crate `crates/starlink-ast`), which already builds for wasm32 and provides `serial::from_native_string`.
 - The public result is a `MaskedImage`-like object mirroring the Python class, not loose components.
 - The viewer works from AST `GRID` coordinates, so the image origin is applied with a `ShiftMap` in front of the pixel-to-sky transform.
@@ -113,7 +116,8 @@ It lets a reader seek straight to any HDU without walking the file.
 A published schema version never changes its URL, so existing files, and the core schemas that moved to `tadpl`, still use `https://images.lsst.io/schemas/`.
 New versions of the `tadpl` core schemas will use `https://tadpl.lsst.io/schemas/`, and other packages mint URLs under their own sites.
 So identify the schema by the trailing `<name>-<version>`, never by the host.
-Python checks only the `https://{host}/.../schemas/{name}-{version}` form (`ArchiveInfo.from_schema_url` in `tadpl/python/tadpl/serialization/_input_archive.py`).
+Python checks only the `https://{host}/.../schemas/{name}-{version}` form (`ArchiveInfo.from_schema_url` in `tadpl/python/tadpl/serialization/_input_archive.py`), on `DATAMODL` and on the top-level `schema_url` of a JSON archive.
+The crate's `ArchiveInfo::from_schema_url` ports that check, including the parsing `lsst.resources.ResourcePath` and `urllib.parse` apply to the URL, and `ArchiveInfo` holds the fields Python's does: the schema URL, name and version, and the container format version.
 
 ### The JSON HDU
 
@@ -216,7 +220,7 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
 - A box is `{"y": {"start", "stop"}, "x": {"start", "stop"}}` with exclusive `stop`.
 - A mapping is either:
   - inline: `{"ast": "<AST native encoding>"}`.
-    The object may be a bare Mapping or a whole FrameSet; a FrameSet is used as its base-to-current mapping, as AST itself does.
+    The object may be a bare Mapping or a whole FrameSet; a FrameSet is used as its base-to-current mapping, as AST itself does, and is kept whole as its step so that a writer can write it back.
   - a pointer: `{"column": {"name": "JSON", "data": <array reference to fits:JSON[1]>}, "row": N}`, meaning row `N` of the JSON table, which holds a separately serialized FrameSet (for example a `camera_frame_set` model whose frames are identified by AST `Ident` values `FOCAL_PLANE`, `FIELD_ANGLE` and `DETECTOR_<id>`).
 - Real data-release files use the inline form with a whole FrameSet.
   - Visit images carry a TAN-SIP FrameSet of roughly 100 KB.
@@ -231,7 +235,7 @@ Python reference: `MaskSchema.split`, `MaskPlaneBit.compute`, `MaskSerialization
 - AST `GRID` coordinates put the first pixel's center at 1, so `GRID → logical` is `ShiftMap(x0 − 1, y0 − 1)`.
   The `A` WCS in the pixel headers (`CRPIX = 1`, `CRVAL = 0` for `yx0 = (0, 0)`) agrees.
   Python's `Transform.as_fits_wcs` builds the GRID-based FrameSet in two steps (`_get_ast_frame_set`, `_prepend_ast_shift`, `_make_ast_frame`).
-  First it makes a two-frame FrameSet: a 2-axis Frame for the input frame (`Ident` from the frame, e.g. `LSSTCam@2025052300201/DETECTOR_118` or `lsst_cells_v2@9813`, units from the frame in FITS form, labels `x`/`y`) joined by the composed mapping to an ICRS SkyFrame.
+  First it makes a two-frame FrameSet: a 2-axis Frame for the input frame (`Ident` from the frame, e.g. `LSSTCam@2025052300201/DETECTOR_118` or `lsst_cells_v2@9813`, units from the frame in FITS form, which for a projection's pixel frame is always `pix`, labels `x`/`y`) joined by the composed mapping to an ICRS SkyFrame.
   Then it adds a `GRID` frame at the base with `ShiftMap(1 − x0, 1 − y0)` and makes it the new base.
   A stored FrameSet's intermediate frames (`IWC` and so on) are collapsed into the mapping, not kept; the Rust equivalent does the same.
 
@@ -240,7 +244,7 @@ Python reference: `TransformSerializationModel.deserialize`, `Transform.from_fit
 ### Versioning
 
 The rule from `tadpl/doc/schema-versioning.rst`: reject a node when its on-disk `min_read_version` is greater than the major version of that schema the reader supports.
-The on-disk `schema_version` major is deliberately not checked.
+The on-disk `schema_version` major is deliberately not checked, but every archive tree must carry a `schema_version`: Python refuses an unstamped tree read from an archive (`ArchiveTree._migrate_from_older_major` in `tadpl/python/tadpl/serialization/_common.py`), and so does the crate, for the product and every image, mask, sky projection and transform node, in Python's validation order.
 No migrations are registered for any of these schemas today.
 
 Each backend also stamps its container layout: `FMTVER` in the FITS primary header, `FORMAT_VERSION` in NDF, nothing in JSON.
@@ -301,19 +305,38 @@ pub trait MaskedImageTree { /* the core nodes of any product's tree model */ }
 MaskedImage::from_model(tree: &dyn MaskedImageTree, archive: &dyn InputArchive) -> Result<MaskedImage>
 Image::from_model(..), Mask::from_model(..), SkyProjection::from_model(..)  // same pattern
 
-pub struct MaskedImage {
-    pub image: Image,
-    pub mask: Mask,
-    pub variance: Image,
-    pub sky_projection: Option<SkyProjection>,
-    pub data_model: DataModel,      // schema name and version, e.g. ("visit_image", "1.1.0")
+pub struct MaskedImage { /* image, mask, variance, sky_projection, data_model, metadata, butler_info */ }
+impl MaskedImage {
+    // Fails unless the three planes share one Bbox, as Python's MaskedImage.__init__ does.
+    pub fn new(image: Image, mask: Mask, variance: Image, sky_projection: Option<SkyProjection>,
+               metadata: Option<Opaque>, data_model: DataModel) -> Result<MaskedImage>;
+    pub fn image(&self) -> &Image;
+    pub fn mask(&self) -> &Mask;
+    pub fn variance(&self) -> &Image;
+    pub fn sky_projection(&self) -> Option<&SkyProjection>;
+    pub fn data_model(&self) -> &DataModel;  // schema name and version, e.g. ("visit_image", "1.1.0")
+    pub fn metadata(&self) -> Option<&Opaque>;     // the node's metadata, kept as Python's _finish_deserialize does
+    pub fn butler_info(&self) -> Option<&Opaque>;  // likewise; Image and Mask have both too
 }
 
-pub struct Image { /* pixels, unit: Option<String>, bbox: Box */ }
-pub struct Mask  { /* packed planes, schema: MaskSchema, bbox: Box */ }
+pub struct Image { /* pixels, unit: Option<String>, bbox: Bbox */ }  // array(), unit(), bbox()
+pub struct Mask  { /* array: MaskArray, schema: MaskSchema, bbox: Bbox */ }
 impl Mask {
     pub fn planes(&self) -> &[Option<MaskPlane>];        // name + description, in order
     pub fn get(&self, name: &str) -> Option<Array2<bool>>;
+    pub fn array(&self) -> &MaskArray;                    // (ny, nx, mask_size) in the schema's dtype
+    pub fn schema(&self) -> &MaskSchema;
+}
+
+// Python's in-memory layout: one enum variant per integer dtype the file may declare.
+pub enum MaskArray { U8(Array3<u8>), U16(..), U32(..), U64(..), I8(..), I16(..), I32(..), I64(..) }
+pub struct MaskSchema { /* planes, dtype */ }
+impl MaskSchema {
+    pub fn new(planes: Vec<Option<MaskPlane>>, dtype: NumberType) -> Result<MaskSchema>;  // dtype must be an integer
+    pub fn bits_per_element(dtype: NumberType) -> Result<usize>;  // 8 for uint8, 31 for int32
+    pub fn mask_size(&self) -> usize;
+    pub fn bit(&self, name: &str) -> Option<MaskPlaneBit>;   // element index and bit value
+    pub fn split(&self, dtype: NumberType) -> Result<Vec<MaskSchema>>;
 }
 
 pub struct SkyProjection { /* composed AST mapping, frames */ }
@@ -322,9 +345,14 @@ impl SkyProjection {
     pub fn sky_to_pixel(&self, ra: &[f64], dec: &[f64]) -> (Vec<f64>, Vec<f64>);
     // GRID base frame, logical pixel frame, ICRS SkyFrame current frame;
     // for AST-aware viewers.  Mirrors Python's Transform.as_fits_wcs.
-    pub fn grid_frame_set(&self, bbox: &Box) -> FrameSet;
+    pub fn grid_frame_set(&self, bbox: &Bbox) -> FrameSet;
 }
 ```
+
+The Rust name of Python's `Box` is `Bbox`, because `Box` is Rust's heap pointer.
+
+- Fields are private and read through accessors, as Python's are read-only properties, so the invariants checked at construction hold.
+  `Interval::new` and its deserialization refuse an empty or inverted interval, `Bbox::from_shape` refuses a zero size or an overflow, and an image's box always has its array's shape.
 
 - Names mirror the Python classes so that someone who knows the Python `tadpl` package can read the Rust API.
 - The mask mirrors the Python in-memory layout (plane schema plus packed bits) so that plane indices match Python; the on-disk int32 chunking stays private.
@@ -344,11 +372,11 @@ The crate mirrors that split with a public, object-safe trait:
 
 ```rust
 pub trait InputArchive {
-    fn info(&self) -> &ArchiveInfo;                              // format, schema name and version, from the top-level stamp
+    fn info(&self) -> &ArchiveInfo;                              // format, schema URL, name and version, format version
     fn tree(&self) -> Result<TreeSource>;                        // the top-level tree
     fn pointer(&self, pointer: &PointerModel) -> Result<TreeSource>;  // a separately stored subtree
     fn read_array(&self, reference: &ArrayReference) -> Result<NdArray>;
-    fn get_array(&self, array: &PlainArray) -> Result<NdArray> { /* provided: inline arrays decoded here, references sent to read_array */ }
+    fn get_array(&self, array: ArrayModel<'_>) -> Result<NdArray> { /* provided: inline arrays decoded here, references sent to read_array */ }
 }
 
 #[non_exhaustive] pub enum TreeSource { Json(String) }      // later: Yaml(String) for ASDF
@@ -368,8 +396,9 @@ pub enum PointerModel {
   The core (models, `MaskedImage`, the trait) builds with no backend at all, and CI checks that.
 - `open_archive` detects the format from the leading bytes, as Python's `backend_for_stream` does (`tadpl/python/tadpl/serialization/_backends.py`): `SIMPLE  =` for FITS, `{` after whitespace for JSON, and later the HDF5 signature.
   Gzip and zstd compressed files, which Python accepts, are left for later.
+- Every array, inline or referenced, is read through `get_array`, as in Python, so each backend decides what it accepts: the FITS backend refuses inline arrays and the JSON backend refuses references, with Python's messages.
 - Arrays come back with any number of dimensions, as Python's `get_array` does.
-  `Image` requires two; `Mask` requires two-dimensional `int32` chunks in the first build.
+  `Image` requires two; `Mask` requires two-dimensional chunks, cast to `int32` as Python casts them, in the first build.
   NDF stores masks in their native three-dimensional `uint8` layout (`_prefer_native_mask_arrays` in `tadpl/python/tadpl/ndf/_output_archive.py`), so the NDF backend adds that branch to `Mask` without changing the trait.
 - The JSON backend is the whole file: the tree is the document, arrays are inline only (Python's JSON archive rejects references too), and pointers name entries of the top-level `indirect` list.
 - The NDF backend stores the tree as JSON text at `/MORE/TADPL/JSON` and arrays at HDF5 paths named by `ndf:` sources.
@@ -390,7 +419,8 @@ A writer would mirror Python's `OutputArchive` (`tadpl/python/tadpl/serializatio
 What the first build does so that this stays easy:
 
 - The in-memory types hold only format-independent data: pixels as `ndarray` arrays, units as strings, the bounding box, the mask in Python's in-memory layout with its plane schema.
-  The 31-plane `int32` chunking belongs to the serialized mask model, not the in-memory `Mask`: it is undone when the model is read (`unpack_chunks`), and a writer adds the reverse, as Python's `MaskSchema.split` does.
+  The mask array keeps the integer `dtype` the file declares, so a file written from an `int32` mask reads back as a `(ny, nx, 1)` `int32` array with plane 30 at bit 30, exactly as Python reads it.
+  The 31-plane `int32` chunking belongs to the serialized mask model, not the in-memory `Mask`: it is undone when the model is read, by ORing each chunk's planes into the in-memory array as Python's `Mask.update` does, and a writer adds the reverse, as Python's `MaskSchema.split` does.
   Tile compression and other FITS details stay inside the FITS backend.
 - The serde models derive `Serialize` as well as `Deserialize`, and the core node models hold every field Python writes for those nodes, including the `ArchiveTree` base fields (`schema_version`, `metadata` and the others in `tadpl/python/tadpl/serialization/_common.py`), `byteorder`, and the transform `bounds`.
   A field the crate does not interpret, such as `bounds` (a union of boxes, cell-grid bounds, regions and intersections in `tadpl/python/tadpl/_concrete_bounds.py`), is kept as an `Opaque` value: a lossless, `NaN`-tolerant JSON value that preserves key order.
@@ -398,7 +428,9 @@ What the first build does so that this stays easy:
   A test checks that every core node of every fixture parses with no unknown fields.
 - `SkyProjection` keeps the frames, bounds and per-step mappings of the transform it was built from, and the `fits_approximation`, not only the composed mapping.
   The `starlink-ast` port can write AST objects back with `to_native_string`.
-- Two things are left to the writer itself: emitting `NaN` and `Infinity` the way Python does (`serde_json` cannot, and the `json5` crate's output has not been checked against Python's), and recomputing `fits_approximation` after an edit.
+- Two things are left to the writer itself: formatting numbers the way Python does, and recomputing `fits_approximation` after an edit.
+  `serde_json` cannot write `NaN` or `Infinity`.
+  The `json5` crate writes them as Python does and reads them back, but it writes an integral float such as `1.0` as `1`, which reads back as an integer.
 
 ### Product crates (`lsst-images-rs`)
 
@@ -411,6 +443,8 @@ Rust has no inheritance, so the crates use composition plus a trait (decided 202
 pub trait MaskedImageTree {
     fn schema_url(&self) -> Option<&str>;
     fn min_read_version(&self) -> u64;
+    fn metadata(&self) -> Option<&Opaque>;
+    fn butler_info(&self) -> Option<&Opaque>;
     fn image(&self) -> &ImageModel;
     fn mask(&self) -> &MaskModel;
     fn variance(&self) -> &ImageModel;
@@ -452,6 +486,7 @@ pub struct DifferenceImage { pub visit_image: VisitImage, pub kernel: Option<Ker
   The `lsst.images` minifiers replace a visit or difference image's projection with an affine `PolyMap` by default (`linearize_projection=True`), which would leave the real TAN-SIP FrameSet untested.
   The `tadpl-admin minify` driver calls a minifier with the object alone, so there is no way to ask for the real projection.
   A prerequisite is a change to the Python packages, so that the FITS fixtures keep the real FrameSet (about 100 KB, acceptable in a FITS fixture).
+  That change is on the `tickets/DM-57505` branches of `tadpl` and `lsst.images`.
   The affine fit uses only `tadpl` and AST, so it moves to `tadpl` as a public `SkyProjection.linear_approx(bbox, tol)`.
   `tadpl-admin minify` gains `--keep-projection`, which passes `linearize_projection=False` to minifiers that accept it.
   The `lsst.images` minifiers keep installing the fitted projection, because that needs each product rebuilt from its components.
@@ -531,6 +566,22 @@ Because Python's migrations are plain transforms of the JSON tree, they port to 
 When the crate adds support for a new major of a core schema, it ports the Python migrations for that schema at the same time; until then, `min_read_version` makes the crate reject the newer files rather than misread them.
 The committed fixtures give a cross-language check: migrating an older-version fixture in Rust must produce what Python produces, and the `as_shipped` / `canonical` pairs pin read-time normalization.
 
+### Cutout reads
+
+Reading only the part of a file inside a bounding box, as Python's `read(..., bbox=...)` does, would let viewers open small regions of large images quickly.
+It needs tile-level access to compressed HDUs, which `fitsrs` decodes whole, so it needs planning with `fitsrs` first.
+
+### Every `tadpl` model
+
+The crate should eventually represent every `tadpl` model, not only those inside a masked image: fields, PSFs and the other components a product carries.
+PSFs are the hardest, because PSFEx is C++ and Piff is Python, so evaluating them needs a port or another approach.
+The archive and model layers do not assume a masked image, so new node types can be added beside it.
+
+### Strict unit validation
+
+An option in AST for strict unit validation, matching VOUnit or similar, would let the crate refuse the unit strings that Python refuses.
+See [docs/upstream-issues.md](../../upstream-issues.md), "starlink-ast: unknown unit names are accepted as new base units".
+
 ## Left to the builder
 
 - Module layout, error types, and how pixel element types are represented (generic `Image<T>` or an enum over `datatype`).
@@ -545,10 +596,37 @@ The committed fixtures give a cross-language check: migrating an older-version f
   On 2026-12-16, with all three applied and a fused multiply-add for `ZSCALE`/`ZZERO`, fitsrs matched astropy bit for bit on a DP2 visit image.
   Without the fused multiply-add, the differences were at most two f32 ULPs, and below 2.4e-7 for values under 1 (`ZSCALE` about 1.45).
   The `f64`, zero-marker and fused multiply-add changes were proposed as patches on top of PR #52 in [a comment on issue #49](https://github.com/cds-astro/fitsrs/issues/49#issuecomment-7793662634) (2026-12-17).
+  Entries: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: SUBTRACTIVE_DITHER_2 zero-marker pixels decode to ZZERO since PR 55" and the resolved fitsrs entries.
+  Master (`07481d8`) has PRs #52, #53 and #55.
+  The crate pins the branch of [PR #57](https://github.com/cds-astro/fitsrs/pull/57) until it is merged, for its three fixes on top of master: `SUBTRACTIVE_DITHER_2` zero-marker pixels decode to exactly `0.0`, `float64` tiles, quantized or lossless, are returned as `f64`, and tiles stored in `GZIP_COMPRESSED_DATA` are read rather than decoded as zeros.
+- `fitsrs` returns tile-compressed integer pixels after scaling them through `f32` unless [PR #53](https://github.com/cds-astro/fitsrs/pull/53) is applied, which loses bits above 2^24; `tadpl` packs 31 mask planes into each `int32` element.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tile-compressed integers were scaled through f32" (merged as PR #53).
+- `fitsrs` master returns quantized `float64` tiles as `f32` (an error of up to 0.255 on a test image of `1e8 + 0.001*i`), and yields no pixels and no error for lossless float64 tiles, because a tile iterator drops decompression errors.
+  `tadpl` reads both at double precision through the pinned PR #57 branch, which `float64_tiles_read_at_double_precision` and `quantized_float64_tiles_agree_within_the_quantization_step` in `src/archive/fits.rs` check, and `place_pixels` refuses the missing pixels of a truncated iterator.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: quantized float64 tiles are returned as f32" and "fitsrs: a tile that fails to decompress silently ends the pixel iteration".
+- `fitsrs` without [PR #57](https://github.com/cds-astro/fitsrs/pull/57) returns tiles stored in `GZIP_COMPRESSED_DATA`, which writers use for tiles they cannot quantize, as zeros with no error.
+  `tiles_stored_in_gzip_compressed_data_read_exactly` in `src/archive/fits.rs` guards it with the fixture `visit_image-1.1.0-dp2-gzip-tile`, whose `VARIANCE` has one such tile.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: tiles stored in GZIP_COMPRESSED_DATA decode as zeros".
 - The `fitsrs` README does not mention variable-length array columns, which the JSON HDU uses.
   The byte offsets in the primary header make reading that one cell directly straightforward if needed.
+  Entry: [docs/upstream-issues.md](../../upstream-issues.md), "fitsrs: the README does not say variable-length array columns are supported".
 - Data-release files use quantized, dithered compression (see the Images section), so the `fitsrs` fixes above are needed to read real images.
   Decompression problems are still reported and fixed upstream rather than worked around in `tadpl`.
 - The `starlink-ast` port has not yet been exercised on the mapping types in real data-release FrameSets.
+- Python's `MaskedImage` requires the variance unit to be the square of the image unit, and supplies that unit when the variance has none.
+  The `MaskedImage` constructor makes the same checks with the unit support of `starlink-ast`.
+  A variance with a unit beside an image without one is refused.
+  A variance without a unit gets the square of the image unit as AST normalizes it, which can differ from astropy's rendering for compound units, for example `(nJy**2)*electron**-2` for `nJy / electron`, while comparing equal.
+  A variance with a unit is accepted only if AST converts it to the square of the image unit and the conversion simplifies to an identity mapping, so `nJy2` is accepted for `nJy` and `Jy**2` is refused.
+  AST accepts unit names that astropy refuses, since it treats an unknown name as a new base unit, so the crate is more lenient than Python about unrecognized names; a string AST cannot parse at all is refused.
+  AST cannot express dimensionless units: it normalizes every pure number to the empty unit and converts the empty unit to nothing.
+  astropy reads `""` as dimensionless and a pure number such as `"2"` as dimensionless with that scale, so the crate compares those by scale itself, with astropy's tolerance of a few units of rounding, and the square of `""` is `""`.
+  The numbers matched are those the Python writer emits, plain decimal text such as `100`, `-2`, `1e-18` and `1e+16`, with optional blanks and sign.
+  The scale may be negative or overflow to infinity as in astropy, and a scale of zero, or a square that overflows or underflows, is refused as astropy refuses it.
+  Notations astropy reads only on input, such as `10**2`, `10^2`, `10-2` and `1.5x10+3`, are not ported and are refused with an error naming the string.
+  `inf` and `nan` are not numbers to astropy, which refuses them as units; the crate accepts them as unit names, as AST does for any unknown name, so an image unit `inf` needs a variance unit `inf**2` and a missing variance unit becomes `inf**2`.
+  A unit that mixes a number with a name, such as `2 nJy`, goes through AST, which refuses a negative constant there although astropy reads it.
+  The text written for a filled-in dimensionless unit is the exact square, for example `0.010000000000000002` for `0.1`, where astropy would render six digits (`0.01`) when writing.
+  Entries: [docs/upstream-issues.md](../../upstream-issues.md), the `starlink-ast` entries (unit normalization, strict validation, dimensionless scales, negative constants, and the two settled here).
 - Core schemas (in `tadpl`) and product schemas (in `lsst.images`) now evolve in separate packages, so a core node can gain a new version without a new product version.
   The per-node version checks cover this, but fixtures need refreshing from both Python checkouts.

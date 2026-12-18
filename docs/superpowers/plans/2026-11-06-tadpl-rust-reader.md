@@ -18,7 +18,7 @@ Public `from_model` constructors and the `MaskedImageTree` trait let a product c
 The sky projection is rebuilt with the pure-Rust `starlink-ast`.
 Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtures and reference JSON (pixels, mask bits, sky coordinates) that the Rust tests compare against.
 
-**Tech Stack:** Rust 2024 edition (MSRV 1.85), `fitsrs` (git, at a revision with fitsrs PR #52 and the issue #49 fixes; see Task 1 Step 2), `starlink-ast` (git `Starlink/starlink-ast-rs`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.
+**Tech Stack:** Rust 2024 edition (MSRV 1.88, for `let` chains; `starlink-ast` needs 1.87), `fitsrs` (git, the local clone `/Users/timj/work/lsst/pipelines/fitsrs` at rev `bc9616c` on branch `issue-49-pr53`, which is PR #52, the issue #49 fixes and PR #53; see Task 1 Step 2 and Execution notes), `starlink-ast` (git `Starlink/starlink-ast-rs` at rev `190f103`), `serde`, `json5`, `ndarray`, `thiserror`; Python 3 with `tadpl` and `lsst.images` in the EUPS stack for fixtures.; `prek` runs the hooks in `.pre-commit-config.yaml`, as in starlink-ast-rs
 
 **Spec:** `docs/superpowers/specs/2026-11-06-tadpl-rust-reader-design.md` (in this repository). Read it before any task; it holds the file-format facts this plan cites.
 
@@ -32,10 +32,14 @@ Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtu
 - Everything a product crate needs is `pub`: the archive trait and `open_archive`, the serde models, `check_stamp`, `MaskedImageTree`, and the `from_model` constructors.
   Nothing in the crate names a product schema other than `masked_image`.
 - No threads; no `std::fs` outside `MaskedImage::read`, which is `#[cfg(not(target_arch = "wasm32"))]`.
-- `cargo clippy --all-targets -- -D warnings` and `cargo fmt --check` clean after every task; run `cargo check` after edits before trusting rust-analyzer.
+- Tooling follows starlink-ast-rs (local checkout `/Users/timj/work/lsst/starlink-astrs`, branch `main`): `prek` runs the hooks in `.pre-commit-config.yaml` on every commit, and `prek run --all-files` must be clean after every task.
+  The hooks are file hygiene, `cargo fmt`, `cargo clippy --all-targets` and `cargo doc --no-deps`.
+  The `[lints]` table in `Cargo.toml` denies rustc warnings, clippy's default groups and rustdoc's lints, so plain `cargo` commands are as strict as CI.
+  Never bypass a hook with `--no-verify`.
+- Run `cargo check` after edits before trusting rust-analyzer.
 - Python changes in `tadpl` or `lsst/images` must be ruff- and mypy-clean; use a branch, never `main` (ask the user for the `DM-` ticket number for the branch name and news fragment).
 - Code comments and docstrings describe the code, never the plan or its history.
-- Record every bug or quirk found in the Python packages under Python Issues for Upstreaming, in the same commit as the work that found it.
+- Record every bug or quirk found in a dependency or a ported package in `docs/upstream-issues.md`, in the same commit as the work that found it.
 - One sentence per line in Markdown; American spelling.
 - Commit messages end with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`; fixups use `git commit --fixup`.
 - Version rule (spec, Versioning): reject a node when its `min_read_version` exceeds the supported major of its schema; supported majors are 1 for `image`, `mask`, `sky_projection`, `transform` and `masked_image`.
@@ -46,7 +50,9 @@ Tests are data-driven: a Python script, run in the LSST stack, writes FITS fixtu
   `ZZERO` is about 2^31 × `ZSCALE`, so half an f64 ULP of it is about 2.4e-7 × `ZSCALE`, which bounds the difference for values near zero.
 - Sky-coordinate tolerance against Python: 1 milliarcsecond = `4.848_136_811_095_36e-9` rad; inverse (sky to pixel) tolerance 0.005 pixel.
 - Pixel output of `pixel_to_sky` is ICRS radians with RA wrapped into `[0, 2π)` (`rem_euclid(TAU)`), Dec unchanged.
-- Rust toolchain: Homebrew `cargo` is on `PATH`; the wasm target lives in rustup's `stable` toolchain, so wasm builds use `rustup run stable cargo …`.
+- Rust toolchain: the shell's LSST conda environment supplies `cargo` and `rustc` (and exports `RUSTC`, `CARGO`, `RUSTUP_HOME`, `CARGO_BUILD_TARGET` and `CARGO_BUILD_RUSTFLAGS`); native builds, tests and the hooks use it.
+  It has no wasm32 standard library, so wasm builds use rustup's `stable` toolchain in a cleaned environment:
+  `env -u RUSTC -u CARGO -u CARGO_BUILD_TARGET -u CARGO_BUILD_RUSTFLAGS -u CARGO_CONFIG -u RUSTUP_HOME -u CARGO_TARGET_AARCH64_APPLE_DARWIN_LINKER CARGO_HOME=$HOME/.cargo PATH=/opt/homebrew/opt/rustup/bin:/usr/bin:/bin rustup run stable cargo build --lib --target wasm32-unknown-unknown`.
 - Python scripts run in the EUPS stack environment with both checkouts set up: `tadpl` first, then `lsst/images` with `setup -k` so that it keeps that `tadpl` (its table file requires `tadpl`; see the `lsst-eups` skill).
 
 ## Review Focus
@@ -59,7 +65,7 @@ Each has a test in the task named.
 2. Images with `NaN` pixels (NO_DATA regions) must read back as `NaN`, not error or zero — fixture variant `nan` (Task 2), compared NaN-aware (Task 8).
 3. Masks with more than 31 planes are split over several int32 HDUs, and `null` placeholders shift bit positions — synthetic 40-plane unpack test (Task 6).
 4. Non-zero image origin (`yx0`) must shift both pixel indices and the GRID frame correctly — cell coadd fixture has `yx0 = (48, 36)`; GRID test (Task 7).
-5. Tile shapes other than one row, with partial edge tiles, must reassemble in image order — fixture variant `tiled` with tile shape (5, 7) on 16×16 (Task 2), `untile` unit test (Task 5).
+5. Tile shapes other than one row, with partial edge tiles, must reassemble in image order — fixture variant `tiled` with tile shape (5, 7) on 16×16 (Task 2), `place_pixels` unit tests (Task 5).
 6. Uncompressed `IMAGE` HDUs (compression disabled at write time) must read like compressed ones — fixture variant `uncompressed` (Task 2), read in Task 5 and Task 8.
 7. Core node models that drop a field would make a later writer lose data silently — no-unknown-fields test over every fixture (Task 3, and Task 5 for FITS trees).
 8. A product crate must be able to wrap a `MaskedImage` using only the public API — stand-in product test outside the crate (Task 8).
@@ -68,73 +74,40 @@ Each has a test in the task named.
 
 ## Python Issues for Upstreaming
 
-This section lists bugs and quirks found in the Python `tadpl` and `lsst.images` packages while building this crate, so they can be reported or fixed upstream later.
-Add an entry whenever a task finds one, in the same commit as the work that found it, and update an entry's status when it changes.
-Do not change the Python code outside Task 9 without asking the user.
-When the crate has to accommodate one of these behaviors, its code comment describes the Python behavior itself, not this list.
-Problems in other dependencies are recorded elsewhere: `fitsrs` decoding is covered in the spec's Risks and unknowns and in fitsrs issue #49.
+The entries moved to [`docs/upstream-issues.md`](../../upstream-issues.md), which tracks the Python packages and the other packages this crate depends on.
 
-Each entry gives:
-- a one-line summary and the package;
-- where it is (file and function, or schema and field);
-- what happens, and what the crate does about it, if anything;
-- its status: `open`, `to confirm` (it may be intended), `reported` (with the ticket or issue), or `fixed upstream` (with the version or commit);
-- when and where it was found (date, and task or spec section).
+## Execution notes
 
-1. **Frozen product schemas are not strict JSON** (`tadpl-admin schemas` output for `lsst.images` models).
-   - Where: `images/schemas/visit_image/visit_image-1.1.0.json` and `images/schemas/difference_image/difference_image-1.3.0.json` each contain 61 `"default": NaN` values (counted 2026-12-16).
-   - Effect: standard JSON Schema tools, including `typify`, cannot parse these files.
-     The `typify` spike stripped the values first (spec, Models generated from the JSON schemas).
-   - Status: open.
-   - Found: 2026-11-06, `typify` spike.
-2. **Plain unions have no discriminators** (`tadpl`, `lsst.images`).
-   - Where: pydantic plain unions (`anyOf` of object or array shapes), such as the `"ICRS"`-or-frame list entries, polygon coordinates and the four shapes of image `data`.
-   - Effect: code generators cannot tell the alternatives apart; `typify` parsed inline image `data` silently wrong.
-     The crate hand-writes untagged enums for these.
-   - Status: open.
-   - Found: 2026-11-06, `typify` spike.
-3. **The JSON tree uses non-standard `NaN` and `Infinity` tokens** (`tadpl` serialization).
-   - Where: the `JSON` HDU, for example `summary_stats` in visit images.
-     `ArchiveTree` in `tadpl/python/tadpl/serialization/_common.py`, the base of every archive tree, sets pydantic's `ser_json_inf_nan="constants"`.
-   - Effect: strict JSON parsers such as `serde_json` reject the whole document.
-     The crate parses it with `json5`.
-   - Status: to confirm (set deliberately; the question is whether non-Python readers should get strict JSON).
-   - Found: 2026-11-06, design (spec, The JSON HDU).
-4. **Published schemas do not describe FITS pointer fields** (`tadpl`).
-   - Where: generic models such as `ImageSerializationModel[P]` are published with `P = ArrayReferenceModel`, but FITS files use the `{column, row}` pointer model for `P`.
-   - Effect: types generated from the schemas would mistype those fields when reading FITS files.
-   - Status: to confirm.
-   - Found: 2026-11-06, design (spec, Can serde represent these models?).
-5. **`tadpl-admin minify` cannot pass options to minifiers** (`tadpl`).
-   - Where: `tadpl/python/tadpl/tests/_minify_for_fixtures.py`, `minify()`, which calls the registered minifier with the object alone.
-   - Effect: the real sky projection cannot be kept when minifying visit and difference images.
-   - Status: open; Task 9 fixes it.
-   - Found: 2026-12-16, plan update for the package split.
-6. **The `lsst.images` minifier uses `tadpl` private code** (`lsst.images`).
-   - Where: `_linear_approx_projection` in `images/python/lsst/images/tests/_minify_for_fixtures.py` uses `Transform._ast_mapping` and `tadpl._transforms._ast.PolyMap`.
-   - Effect: a private change in `tadpl` can break `lsst.images`.
-   - Status: open; Task 9 fixes it by making the fit a public `SkyProjection.linear_approx`.
-   - Found: 2026-12-16, plan update for the package split.
-7. **No public way to replace a product's sky projection** (`tadpl`, `lsst.images`).
-   - Where: `Image.view(sky_projection=...)` exists, but `MaskedImage` and products such as `VisitImage` have no equivalent, so `_subset_visit_image` rebuilds the whole `VisitImage` from its components.
-   - Effect: any code that swaps a projection must know every component of the product type.
-     The crate does not need this.
-   - Status: open.
-   - Found: 2026-12-16, Task 9 design.
-8. **Core schemas are frozen in both repositories** (`tadpl`, `lsst.images`).
-   - Where: `images/schemas/{image,mask,masked_image,sky_projection,transform}/` hold byte-identical copies of the frozen schemas in `tadpl/schemas/` (checked 2026-12-16).
-   - Effect: the two copies can drift apart.
-     The crate copies its JSON fixtures, not these schemas, so it is not affected.
-   - Status: to confirm (the copies may be intended).
-   - Found: 2026-12-16, plan update for the package split.
-9. **Files do not declare the models they extend** (`tadpl`).
-   - Where: `DATAMODL` and the top-level `schema_url` name only the product schema, and `tree_class_for_info` in `tadpl/python/tadpl/serialization/_io.py` rejects a schema that no installed package registers.
-   - Effect: a reader that does not know a product cannot tell that it extends `masked_image` without fetching its JSON schema, and Python cannot open a visit image at all without `lsst.images` installed.
-     The crate finds the core from the node stamps instead (spec, Which products open).
-   - Proposal (under discussion, 2026-12-16): a FITS primary-header keyword `TADPLMDL` with the schema URL of the nearest `tadpl` model the product extends, mirrored in the tree for JSON and NDF.
-     Open points, including how a reader learns the base's `min_read_version`, are in the spec (A declared `tadpl` base model).
-   - Status: open.
-   - Found: 2026-12-16, design discussion of product crates.
+Executed 2026-12-16 to 2026-12-17 on branch `rust-reader`.
+Where execution departed from the task text below, this list is the record.
+
+- fitsrs pin: tile-compressed `int32` pixels were scaled through `f32`, which loses mask planes 24–30, so the pin moved to the local branch `issue-49-pr53` (rev `bc9616c`), which adds fitsrs PR #53.
+  Task 5b's fixture fails at the old pin and passes at the new one.
+- fitsrs pin, later: the pin moved to `https://github.com/timj/fitsrs` rev `f6f09e4`, the branch of cds-astro/fitsrs PR #57, so CI can fetch it.
+  It is upstream master `07481d8` (PRs #52, #53, #55 and the issue #49 fixes merged) plus fixes for the `SUBTRACTIVE_DITHER_2` zero marker, float64 tiles, and tiles stored in `GZIP_COMPRESSED_DATA`.
+- Task 5: fitsrs yields each tile-compressed pixel with its global index, so `src/archive/tiles.rs` and `untile` were not built; `place_pixels` in `src/archive/fits.rs` places each pixel by index and rejects out-of-range, repeated and missing pixels.
+  Images with non-identity `BSCALE`/`BZERO`, and tile-compressed `float64` images (fitsrs yields them as `f32`), are refused as unsupported.
+  - Later, with the fitsrs pin at `f6f09e4`, which yields tile-compressed `float64` pixels as `f64`, those images are read; the fixtures `masked_image-1.0.0-float64` (lossless `GZIP_2`) and `masked_image-1.0.0-float64-lossy` (`RICE_1` with `SUBTRACTIVE_DITHER_2`) test them.
+- Task 5b (added): a fixture whose mask sets planes in the top bits of an `int32` element, with a test that reads them exactly.
+- Task 7: a stored FrameSet stays a FrameSet as its step, the GRID FrameSet's sky frame leaves `System` unset as Python's `SkyFrame("")` does, points AST cannot convert become `NaN`, empty input gives empty output, coordinates are standardized as Python's `Transform.apply_forward`/`apply_inverse` do, and the pixel-unit and ICRS checks apply only to `pixel_to_sky`, as in `SkyProjection.__init__`.
+- Task 8b (added): `Image`, `Mask` and `MaskedImage` gain `subset(&Bbox)`, as Python's `__getitem__` with a `Box`, with `Interval`/`Bbox` `contains` and `slice_within` and `Error::OutOfBounds`.
+- Task 8c (added): `MaskedImage::new` checks the variance unit against the image unit through AST's unit support, as Python's `MaskedImage.__init__` does, and fills in a missing variance unit with AST's normalized square of the image unit.
+- Task 9 used ticket DM-57505: `tadpl` 7908e75 and `lsst.images` f969abf on `tickets/DM-57505`, not merged.
+- Task 10 used a DP2 visit image and a DP2 cell coadd supplied by the user; `make_fixtures.py` takes one path per `--real`.
+- Final review fixes (2026-12-17), one line per change:
+  - `Interval` and `Bbox` have private fields, validating constructors and a validating `Deserialize`, with Python's positive-size rule; zero-size planes are refused.
+  - `MaskedImage` requires its three planes to share one box, and the variance to carry no unit when the image has none, as `MaskedImage.__init__` does; `MaskedImage::new` lets product crates build one with that check.
+  - `Image` and `MaskedImage` have private fields and accessors, and every node keeps its `metadata` and `butler_info`.
+  - The archive's schema URL is checked with a port of Python's `ArchiveInfo.from_schema_url` (`urllib.parse` rules included), and every node must carry `schema_version`, as Python requires of trees read from an archive.
+  - Masks are laid out as Python lays them out for every declared integer dtype (`MaskArray`, `MaskSchema`, `MaskPlaneBit`), and the stored chunks are unpacked as `Mask.update` does.
+  - Every array is read through `InputArchive::get_array`, which takes a borrowed `ArrayModel`; the FITS backend refuses inline arrays and the JSON backend references, with Python's messages.
+  - `parse_tree` refuses trees nesting deeper than 201 levels, the limit of Python's JSON parser before parsing, so hostile JSON cannot exhaust the stack.
+  - File-sized buffers are reserved fallibly after checked size arithmetic, so an impossible size is `Error::Invalid`, not a panic or an abort.
+  - FITS array sources are parsed with Python's `FITS_SOURCE_REGEX` grammar, with ASCII `\w` and `\d` classes.
+  - The GRID FrameSet's pixel frame has the unit `pix`, as Python sets it, and a test checks every frame's `Ident`, `Domain`, `Unit` and `Label` against Python's.
+  - One table of nodes drives the tests for missing `schema_version`, missing `schema_url` and a too-new `min_read_version` on every node.
+  - MSRV is 1.88, `starlink-ast` is pinned to rev `190f103` in the manifest, backend-dependent tests are gated by feature, and CI runs the tests with no backend, each backend alone, and the MSRV toolchain.
+- Task 11: FITS source strings use ASCII character classes instead of Python's Unicode classes, and `docs/upstream-issues.md` tracks bugs, gaps and feature requests in the packages this crate depends on or ports.
 
 ---
 
@@ -157,7 +130,8 @@ Each entry gives:
 
 | Path | Responsibility |
 |---|---|
-| `Cargo.toml`, `README.md`, `.github/workflows/ci.yml` | Package, docs, CI (test, clippy, fmt, wasm32 build). |
+| `Cargo.toml`, `README.md`, `.github/workflows/ci.yml` | Package, docs, CI (test, clippy, fmt, doc, wasm32 build). |
+| `.pre-commit-config.yaml`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/config.toml` | Hooks run by `prek`, toolchain pin, formatter edition, cargo aliases; modeled on starlink-ast-rs. |
 | `src/lib.rs` | Module declarations and public re-exports. |
 | `src/error.rs` | `Error` (`#[non_exhaustive]`), `Result`. |
 | `src/geom.rs` | `Interval`, `Bbox`. |
@@ -167,7 +141,6 @@ Each entry gives:
 | `src/model/masked_image.rs` | `MaskedImageModel`, `MaskedImageTree`. |
 | `src/version.rs` | `check_stamp`, `check_core`, `DataModel`. |
 | `src/archive/mod.rs` | `InputArchive`, `ArchiveInfo`, `ArchiveFormat`, `TreeSource`, `NdArray`, `open_archive`, inline-array decoding. |
-| `src/archive/tiles.rs` | `untile` (feature `fits`). |
 | `src/archive/fits.rs` | `FitsArchive` (feature `fits`): HDU index, JSON rows, image pixels. |
 | `src/archive/json.rs` | `JsonArchive` (feature `json`). |
 | `src/image.rs` | `ImageArray`, `Image`. |
@@ -184,7 +157,7 @@ Each entry gives:
 ### Task 1: Crate scaffold, errors, geometry, CI
 
 **Files:**
-- Create: `Cargo.toml`, `src/lib.rs`, `src/error.rs`, `src/geom.rs`, `.github/workflows/ci.yml`, `README.md`, `.gitignore` (`/target`)
+- Create: `Cargo.toml`, `src/lib.rs`, `src/error.rs`, `src/geom.rs`, `.github/workflows/ci.yml`, `README.md`, `.gitignore` (`/target`, `/.superpowers`), `.pre-commit-config.yaml`, `rust-toolchain.toml`, `rustfmt.toml`, `.cargo/config.toml`
 
 **Interfaces:**
 - Produces:
@@ -225,10 +198,10 @@ impl Bbox {
 
 - [ ] **Step 2: Dependencies.**
 `cargo add serde --features derive && cargo add json5 ndarray thiserror`
-`cargo add fitsrs --git https://github.com/cds-astro/fitsrs --branch master`
-fitsrs master decodes quantized floating-point tiles wrongly (fitsrs issue #49).
-Until fitsrs PR #52 and the issue #49 fixes are merged, ask the user which git branch carries them, and depend on that branch instead, pinned with `rev`.
-A `[patch]` section that points at a local checkout works for local builds but breaks CI.
+fitsrs master decodes quantized floating-point tiles wrongly (fitsrs issue #49), so depend on the local clone that carries PR #52 and the issue #49 fixes, pinned by revision (decided by the user, 2026-12-16):
+`fitsrs = { git = "file:///Users/timj/work/lsst/pipelines/fitsrs", rev = "fd67ba5523a97403263beb548562e8d1d6c17432", optional = true }`.
+CI cannot fetch that clone; switch to a public URL when the fixes are merged upstream or published on a fork.
+As executed, the pin moved to rev `bc9616c159f8d02786e9ba93caee736a497b56c6` (branch `issue-49-pr53`), which adds PR #53 (see Execution notes).
 `cargo add starlink-ast --git https://github.com/Starlink/starlink-ast-rs`
 Make `fitsrs` optional and declare the backend features in `Cargo.toml`: `[features] default = ["fits", "json"]`, `fits = ["dep:fitsrs"]`, `json = []`.
 
@@ -250,7 +223,15 @@ fn bbox_json_round_trip_and_shape() {
 
 - [ ] **Step 6: Verify.** `cargo test` → PASS. `cargo check --lib --no-default-features` → success. `rustup target add wasm32-unknown-unknown --toolchain stable && rustup run stable cargo build --lib --target wasm32-unknown-unknown` → success. If a dependency fails to build for wasm32, stop and report which one.
 
-- [ ] **Step 7: CI and README.** `.github/workflows/ci.yml`: one job on `ubuntu-latest` with `dtolnay/rust-toolchain@stable` (components `clippy, rustfmt`, target `wasm32-unknown-unknown`) running `cargo fmt --check`, `cargo clippy --all-targets -- -D warnings`, `cargo test`, `cargo check --lib --no-default-features`, `cargo build --lib --target wasm32-unknown-unknown`. `README.md`: one paragraph on purpose and a link to the spec.
+- [ ] **Step 6a: Tooling.** Model each file on its starlink-ast-rs counterpart (`git -C /Users/timj/work/lsst/starlink-astrs show main:<file>`), keeping its explanatory comments where they apply to a single crate:
+  - `rust-toolchain.toml`: `channel = "stable"`, `components = ["clippy", "rustfmt"]`, plus `targets = ["wasm32-unknown-unknown"]`.
+  - `rustfmt.toml`: `edition = "2024"`.
+  - `Cargo.toml` lints, as starlink-ast-rs's `[workspace.lints.*]` but for one crate: `[lints.rust] warnings = "deny"`, `[lints.clippy] all = { level = "deny", priority = -1 }`, `[lints.rustdoc] all = { level = "deny", priority = -1 }`.
+  - `.cargo/config.toml`: aliases `lint = "clippy --all-targets"` and `fmt-check = "fmt --all -- --check"`.
+  - `.pre-commit-config.yaml`: the `pre-commit/pre-commit-hooks` hooks (`trailing-whitespace`, `end-of-file-fixer`, `check-yaml`, `check-toml`, `check-merge-conflict`, `check-added-large-files` with `--maxkb=2048`) with a top-level `exclude` of `^tests/data/.*$`, because fixtures and references must stay byte-exact; and local `language: system`, `pass_filenames: false`, `types: [rust]` hooks `cargo fmt --all --`, `cargo clippy --all-targets --` and `cargo doc --no-deps`.
+    The starlink-ast-specific `reanchor-citations` hook is not copied.
+  - Install the hooks with `prek install`, then run `prek run --all-files` → all hooks pass.
+- [ ] **Step 7: CI and README.** `.github/workflows/ci.yml`: one job on `ubuntu-latest` with `dtolnay/rust-toolchain@stable` (components `clippy, rustfmt`, target `wasm32-unknown-unknown`) and `env: RUSTFLAGS: "-D warnings"`, running `cargo fmt --all -- --check`, `cargo clippy --all-targets -- -D warnings`, `cargo doc --no-deps`, `cargo test`, `cargo check --lib --no-default-features`, `cargo build --lib --target wasm32-unknown-unknown`. `README.md`: one paragraph on purpose and a link to the spec.
 
 - [ ] **Step 8: Commit.** `git add -A && git commit -m "Scaffold tadpl crate with errors and geometry"`.
 

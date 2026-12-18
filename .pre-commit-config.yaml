@@ -1,0 +1,52 @@
+# Pre-commit hooks, mirroring `.github/workflows/ci.yml` so a clean commit
+# does not fail CI on lint or format.
+#
+# To enable locally:
+#   prek install
+#   prek run --all-files
+
+# Test fixtures and reference outputs must stay byte-exact, so the
+# file-hygiene hooks skip them.
+exclude: ^tests/data/.*$
+
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: v5.0.0
+    hooks:
+      - id: trailing-whitespace
+      - id: end-of-file-fixer
+      - id: check-yaml
+      - id: check-toml
+      - id: check-merge-conflict
+      - id: check-added-large-files
+        args: ["--maxkb=2048"]
+
+  # `language: system` uses the toolchain pinned in rust-toolchain.toml, as
+  # CI does. `pass_filenames: false` because cargo works on the whole crate,
+  # and `types: [rust]` skips these on commits touching no .rs files.
+  - repo: local
+    hooks:
+      # Auto-fixes formatting; a rewrite aborts the commit so the result can
+      # be re-added.
+      - id: cargo-fmt
+        name: cargo fmt
+        entry: cargo fmt --all --
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      - id: cargo-clippy
+        name: cargo clippy
+        entry: cargo clippy --all-targets --
+        language: system
+        types: [rust]
+        pass_filenames: false
+
+      # Doc comments are source: broken intra-doc links are invisible to
+      # rustc and the tests. `[lints.rustdoc]` makes a plain `cargo doc` fail.
+      - id: cargo-doc
+        name: cargo doc
+        entry: cargo doc --no-deps
+        language: system
+        types: [rust]
+        pass_filenames: false

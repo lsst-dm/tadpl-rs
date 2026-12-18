@@ -1,0 +1,51 @@
+[package]
+name = "tadpl"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.88"
+license = "BSD-3-Clause"
+description = "Read-only, wasm-compatible reader for image files written by the Python tadpl package"
+
+[features]
+default = ["fits", "json"]
+fits = ["dep:fitsrs"]
+json = []
+
+[dependencies]
+# fitsrs master decodes some tile-compressed floating-point images wrongly:
+# SUBTRACTIVE_DITHER_2 zero-marker pixels come back as ZZERO, float64 tiles
+# lose precision or decode to nothing, and tiles stored in
+# GZIP_COMPRESSED_DATA come back as zeros. This pins the branch of
+# cds-astro/fitsrs PR #57, which fixes all three on top of master.
+fitsrs = { git = "https://github.com/timj/fitsrs", rev = "f6f09e4e79d0d93543a57e93473f87fae27d4dfb", optional = true }
+json5 = "1.3.8"
+ndarray = "0.17.2"
+serde = { version = "1.0.230", features = ["derive"] }
+starlink-ast = { git = "https://github.com/Starlink/starlink-ast-rs", rev = "190f103e12360d3ffb7e6ca1a21aff846c71d255", version = "0.1.0" }
+thiserror = "2.0.21"
+
+# Integration tests that read fixture files need the backends for their formats.
+[[test]]
+name = "mask_layout"
+required-features = ["fits"]
+
+[[test]]
+name = "masked_image"
+required-features = ["fits", "json"]
+
+[[test]]
+name = "product_crate"
+required-features = ["fits", "json"]
+
+# Warnings are errors so a plain `cargo build` is as strict as CI.
+[lints.rust]
+warnings = "deny"
+
+# Clippy's default lint groups are denied; `pedantic` stays at its default.
+[lints.clippy]
+all = { level = "deny", priority = -1 }
+
+# Rustdoc's lint group is denied so a plain `cargo doc` fails locally on
+# broken intra-doc links rather than only in CI.
+[lints.rustdoc]
+all = { level = "deny", priority = -1 }

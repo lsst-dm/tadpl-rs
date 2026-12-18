@@ -1,0 +1,2 @@
+# FITS files begin with ASCII header cards, so tools can mistake them for text.
+*.fits binary
